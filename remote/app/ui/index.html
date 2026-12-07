@@ -10,15 +10,16 @@
 <main id="login" class="card narrow">
   <img class="logo" src="logo.png" alt="SMT" height="64">
   <h1>Arena Remote</h1>
-  <p class="muted">Sign in with your Arena Remote account.</p>
-  <label>Server<input id="server" value="http://localhost:8950" spellcheck="false"></label>
-  <label>Username<input id="user" autocomplete="username"></label>
-  <label>Password<input id="pass" type="password" autocomplete="current-password"></label>
-  <button id="signin" class="primary">Sign in</button>
-  <p id="loginErr" class="err"></p>
-  <hr>
-  <button id="directMode">Use without a server</button>
   <p class="muted">Connect two computers directly with an access code. No account needed.</p>
+  <button id="directMode" class="primary">Start</button>
+  <details id="acctLogin">
+    <summary class="muted">Sign in to an Arena Remote server instead</summary>
+    <label>Server<input id="server" value="http://localhost:8950" spellcheck="false"></label>
+    <label>Username<input id="user" autocomplete="username"></label>
+    <label>Password<input id="pass" type="password" autocomplete="current-password"></label>
+    <button id="signin">Sign in</button>
+    <p id="loginErr" class="err"></p>
+  </details>
 </main>
 
 <div id="app" hidden>

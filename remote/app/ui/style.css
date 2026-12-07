@@ -40,3 +40,6 @@ header .logo { margin:0 }
 .update-chip { display:inline-flex; align-items:center; gap:8px; padding:3px 4px 3px 10px; border:1px solid var(--accent); border-radius:4px; color:var(--accent); font-size:12px; font-weight:600 }
 .update-chip[hidden] { display:none }
 .update-chip button { margin:0; padding:3px 8px; background:var(--accent); color:#191919; border:0; font-weight:700; font-size:12px }
+
+details#acctLogin { margin-top:24px }
+details#acctLogin summary { cursor:pointer }
