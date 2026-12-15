@@ -28,8 +28,9 @@ function createWindow() {
     minHeight: 520,
     title: 'Arena Comms',
     backgroundColor: '#07070d',
-    titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#07070d', symbolColor: '#e8eaf0', height: 44 },
+    // Windows draws its own window buttons over our title bar; on a Mac the traffic lights sit at the left, inset into it.
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    ...(process.platform === 'darwin' ? {} : { titleBarOverlay: { color: '#07070d', symbolColor: '#e8eaf0', height: 44 } }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

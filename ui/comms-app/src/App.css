@@ -421,3 +421,6 @@ html, body { overscroll-behavior: none; }
 /* Software update badge (title bar) */
 .update-chip { display: inline-flex; align-items: center; gap: 8px; margin-right: 10px; padding: 3px 4px 3px 10px; border: 1px solid #6ebe48; border-radius: 4px; color: #6ebe48; font: 600 11px var(--font); letter-spacing: .04em; }
 .update-chip button { border: 0; border-radius: 3px; background: #6ebe48; color: #191919; font: 700 11px var(--font); padding: 3px 8px; cursor: pointer; }
+
+/* macOS: the traffic-light buttons sit at the left of the title bar */
+[data-platform="darwin"] .titlebar { padding: 0 16px 0 84px; }

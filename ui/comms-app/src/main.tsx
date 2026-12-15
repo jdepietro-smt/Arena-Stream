@@ -14,6 +14,8 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   window.addEventListener('load', () => { navigator.serviceWorker.register('./sw.js').catch(() => { /* not installable here */ }) })
 }
 
+document.documentElement.dataset.platform = (window as unknown as { comms?: { platform?: string } }).comms?.platform ?? 'web'
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode><App /></React.StrictMode>
 )

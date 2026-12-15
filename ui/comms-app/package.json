@@ -52,6 +52,17 @@
       "createDesktopShortcut": true,
       "shortcutName": "Arena Comms"
     },
+    "afterPack": "build/adhoc-sign.js",
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "identity": null,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Arena Comms needs your microphone to talk on the intercom."
+      },
+      "artifactName": "Arena-Comms-${version}-${arch}.${ext}"
+    },
     "artifactName": "Arena-Comms-Setup-${version}.${ext}"
   }
 }

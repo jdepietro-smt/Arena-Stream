@@ -35,7 +35,8 @@ export function setupAutoUpdate(o: {
   ipcMain.handle('updater-status', () => updater?.status() ?? { state: 'idle' })
   ipcMain.handle('updater-install-now', () => { void updater?.installNow(); return true })
   ipcMain.handle('updater-check-now', () => { void updater?.checkNow(); return true })
-  if (!app.isPackaged) return
+  // Updates are Windows installers; a Mac copy is updated by installing the new .dmg.
+  if (!app.isPackaged || process.platform !== 'win32') return
   updater = startUpdater({
     app: o.app, version: app.getVersion(), host: os.hostname(), dir: path.join(app.getPath('userData'), 'updates'),
     config: readCfg,

@@ -1,0 +1,54 @@
+name: Comms installer (macOS)
+
+# Builds the Arena Comms .dmg on GitHub's Mac machines (a .dmg cannot be built on Windows).
+# Starts by itself when a tag named comms-mac-* is pushed (for example comms-mac-0.2.0), or from the Actions tab ("Run workflow").
+# Tagged runs also attach the installers to a GitHub Release, so they can be downloaded from the Releases page.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['comms-mac-*']
+
+jobs:
+  dmg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14   # Apple silicon (M1/M2/M3...)
+            arch: arm64
+          - runner: macos-13   # Intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: ui/comms-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npm run build -- --mac dmg --${{ matrix.arch }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Arena-Comms-mac-${{ matrix.arch }}
+          path: ui/comms-app/release/*.dmg
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: dmg
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dmgs
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dmgs/*.dmg
+          name: Arena Comms for Mac ${{ github.ref_name }}
+          body: "Arena Comms for macOS. Apple silicon (M1 and later): the arm64 file. Older Intel Macs: the x64 file. The app is not notarized: open it the first time with right-click, Open."
