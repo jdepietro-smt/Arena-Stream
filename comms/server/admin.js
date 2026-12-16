@@ -50,7 +50,7 @@ export function createAdmin({ dir, auth, online, kick, players = null, gateways 
     try {
       if (route[0] === 'login' && method === 'POST') {
         const { username, password } = await readJson(req)
-        const user = await auth.authenticate(username, password, `${req.socket.remoteAddress}:${String(username).toLowerCase()}`)
+        const user = await auth.authenticate(username, password, `${req.socket.remoteAddress}:${String(username).toLowerCase()}`, req.socket.remoteAddress)
         if (!user.admin) throw new AuthError('forbidden', 'This account is not an administrator', 403)
         return send(res, 200, { token: auth.issueToken(user), name: user.name }), true
       }

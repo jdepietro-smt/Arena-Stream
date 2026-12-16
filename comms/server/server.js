@@ -21,6 +21,7 @@ import { createAlerter } from './alerts.js'
 import { createArenaWatcher } from './arena.js'
 import { createPlayers } from './player.js'
 import { createStandby } from './standby.js'
+import { createPortal } from './portal.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -39,6 +40,8 @@ export function loadConfig(file = process.env.COMMS_CONFIG || path.join(here, 'c
   if (process.env.COMMS_PIN !== undefined) cfg.pin = process.env.COMMS_PIN
   if (process.env.COMMS_ICE) cfg.iceServers = JSON.parse(process.env.COMMS_ICE)
   if (process.env.COMMS_AUTH) cfg.auth = { mode: process.env.COMMS_AUTH }
+  // Sign in with Arena Portal accounts too: set by deploy/use-portal.sh after pairing with the Portal.
+  if (process.env.COMMS_PORTAL_KEY) cfg.portal = { url: process.env.COMMS_PORTAL_URL, key: process.env.COMMS_PORTAL_KEY }
   // Run as a standby of another server: COMMS_STANDBY_URL=https://host/comms COMMS_STANDBY_USER=… COMMS_STANDBY_PASSWORD=… [COMMS_STANDBY_CA=/path/server.crt]
   if (process.env.COMMS_STANDBY_URL) cfg.standby = { ...cfg.standby, primaryUrl: process.env.COMMS_STANDBY_URL, username: process.env.COMMS_STANDBY_USER, password: process.env.COMMS_STANDBY_PASSWORD, ...(process.env.COMMS_STANDBY_CA ? { ca: process.env.COMMS_STANDBY_CA } : {}) }
   // The directory file holds users/groups/channels once created; config channels/roles only seed it.
@@ -57,8 +60,9 @@ function safeEqual(a, b) {
 
 export function createServer(
   cfg = loadConfig(),
-  { sfu = cfg.media?.mode === 'sfu' ? createLiveKit(cfg.media.livekit) : null, arenaFetch, playerDeps = {} } = {},
+  deps = {},
 ) {
+  const { sfu = cfg.media?.mode === 'sfu' ? createLiveKit(cfg.media.livekit) : null, arenaFetch, playerDeps = {} } = deps
   const authMode = cfg.auth?.mode === 'open' ? 'open' : 'accounts'
   const dir = Directory.load(cfg.dataFile ?? null, () => seedFromConfig(cfg))
   const bootstrap = dir.ensureAdmin(process.env.COMMS_ADMIN_PASSWORD)
@@ -79,7 +83,7 @@ export function createServer(
     } catch { /* sessions then last until the next restart */ }
     return secret
   })()
-  const auth = createAuth(dir, { secret: sessionSecret })
+  const auth = createAuth(dir, { secret: sessionSecret, portal: deps.portal !== undefined ? deps.portal : createPortal(cfg.portal) })
   // Standby: mirror a primary server's directory (see standby.js). Its session secret is kept next to ours.
   const secretFile = cfg.dataFile ? path.join(path.dirname(cfg.dataFile), 'session.key') : null
   const standby = createStandby({
@@ -422,7 +426,7 @@ export function createServer(
         if (!user) return fail('bad-token', 'Your session expired. Sign in again.')
       } else if (authMode === 'accounts') {
         try {
-          user = await auth.authenticate(msg.username, msg.password, `${ip}:${String(msg.username).toLowerCase()}`)
+          user = await auth.authenticate(msg.username, msg.password, `${ip}:${String(msg.username).toLowerCase()}`, ip)
         } catch (e) {
           if (e instanceof AuthError) return fail(e.code, e.message)
           throw e

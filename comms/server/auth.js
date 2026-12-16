@@ -13,7 +13,10 @@ export class AuthError extends Error {
   constructor(code, message, status = 401) { super(message); this.code = code; this.status = status }
 }
 
-export function createAuth(dir, { secret: initialSecret = randomBytes(32) } = {}) {
+// portal: { check(username, password, ip) } from portal.js. With it, people may also sign in with their Arena Portal
+// password: a Comms account with the same username lets them in (the Portal decides the password, Comms decides
+// channels and groups). Their Comms password keeps working too, as do accounts the Portal does not know (gateways).
+export function createAuth(dir, { secret: initialSecret = randomBytes(32), portal = null } = {}) {
   let secret = initialSecret
   const fails = new Map() // key -> { n, until }
   const tokens = new Map() // token -> { userId, exp }
@@ -23,12 +26,19 @@ export function createAuth(dir, { secret: initialSecret = randomBytes(32) } = {}
   const pwTag = user => createHash('sha256').update(user.passwordHash ?? '').digest('base64url').slice(0, 10)
   const sign = payload => createHmac('sha256', secret).update(payload).digest('base64url')
 
-  async function authenticate(username, password, key) {
+  async function authenticate(username, password, key, ip = '') {
     const f = fails.get(key)
     if (f && f.until > Date.now()) throw new AuthError('throttled', 'Too many attempts — wait a minute and try again', 429)
     const user = dir.userByName(username)
     // Always run a hash so response time doesn't reveal whether the username exists.
-    const ok = await verifyPassword(password ?? '', user?.passwordHash ?? DUMMY_HASH)
+    let ok = await verifyPassword(password ?? '', user?.passwordHash ?? DUMMY_HASH)
+    // Not the Comms password: ask the Portal (for any name, so the timing still says nothing about who exists here).
+    if (!ok && portal && username && password) {
+      try { ok = !!(await portal.check(String(username), String(password), ip)) && !!user } catch (e) {
+        if (e.tooMany) throw new AuthError('throttled', 'Too many attempts — wait a minute and try again', 429)
+        // Portal unreachable: Comms passwords still work.
+      }
+    }
     if (!user || !ok || user.disabled) {
       const n = (f && f.until <= Date.now() && f.n < MAX_FAILS ? f.n : 0) + 1
       fails.set(key, { n, until: n >= MAX_FAILS ? Date.now() + LOCK_MS : 0 })
