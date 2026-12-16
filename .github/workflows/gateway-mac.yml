@@ -29,9 +29,15 @@ jobs:
         with:
           node-version: 20
       - run: npm ci
-      - run: npm run build -- --mac dmg --${{ matrix.arch }}
+      - name: Build
+        run: |
+          set -o pipefail
+          npm run build -- --mac dmg --${{ matrix.arch }} 2>&1 | tee build.log
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # The full log needs admin rights to read; put its end where anyone can see it (the run's annotations).
+      - if: failure()
+        run: echo "::error title=build failed::$(tail -n 40 build.log | sed -e ':a' -e 'N' -e '$!ba' -e 's/%/%25/g' -e 's/\n/%0A/g')"
       - uses: actions/upload-artifact@v4
         with:
           name: Arena-Comms-Gateway-mac-${{ matrix.arch }}
