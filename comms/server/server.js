@@ -14,7 +14,7 @@ import { pipeline, Readable } from 'node:stream'
 import { WebSocketServer } from 'ws'
 import { createLiveKit } from './sfu.js'
 import { Directory, DirectoryError, seedFromConfig } from './directory.js'
-import { AuthError, createAuth } from './auth.js'
+import { AuthError, clientIp, createAuth } from './auth.js'
 import { createAdmin } from './admin.js'
 import { createEventLog } from './eventlog.js'
 import { createAlerter } from './alerts.js'
@@ -395,7 +395,7 @@ export function createServer(
   wss.on('close', () => { clearInterval(heartbeat); if (healTimer) clearInterval(healTimer) })
 
   wss.on('connection', (ws, req) => {
-    const ip = req.socket.remoteAddress
+    const ip = clientIp(req)
     let me = null
     let joining = false
     const joinTimer = setTimeout(() => { if (!me) ws.close(4001, 'join timeout') }, 10_000)

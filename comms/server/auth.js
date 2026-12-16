@@ -9,6 +9,17 @@ const LOCK_MS = 60_000
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000
 
+/** The client's address. Behind nginx on this server every connection comes from loopback, so the address nginx
+ * passes on (X-Forwarded-For) is used; it is trusted from loopback only. */
+export function clientIp(req) {
+  const host = req?.socket?.remoteAddress ?? ''
+  if (/^(127\.|::1$|::ffff:127\.)/.test(host)) {
+    const fwd = String(req.headers?.['x-forwarded-for'] ?? '').split(',').pop().trim()
+    if (fwd) return fwd
+  }
+  return host
+}
+
 export class AuthError extends Error {
   constructor(code, message, status = 401) { super(message); this.code = code; this.status = status }
 }

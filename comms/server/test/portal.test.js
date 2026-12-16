@@ -63,3 +63,12 @@ test('portal client: accepted, refused, throttled and misconfigured answers', as
   next = 'key'; await assert.rejects(p.check('dana', 'x', ''), /app key/)
   assert.equal(createPortal(null), null); assert.equal(createPortal({ url: 'x' }), null)
 })
+
+test('clientIp: the address nginx passes on, trusted from loopback only', async () => {
+  const { clientIp } = await import('../auth.js')
+  const req = (host, fwd) => ({ socket: { remoteAddress: host }, headers: fwd ? { 'x-forwarded-for': fwd } : {} })
+  assert.equal(clientIp(req('127.0.0.1', '198.51.100.7')), '198.51.100.7')
+  assert.equal(clientIp(req('::ffff:127.0.0.1', '10.1.1.1, 198.51.100.7')), '198.51.100.7')
+  assert.equal(clientIp(req('203.0.113.9', '198.51.100.7')), '203.0.113.9')
+  assert.equal(clientIp(req('::1')), '::1')
+})

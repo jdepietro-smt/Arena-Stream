@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DirectoryError } from './directory.js'
-import { AuthError } from './auth.js'
+import { AuthError, clientIp } from './auth.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const MAX_BODY = 64 * 1024
@@ -50,7 +50,8 @@ export function createAdmin({ dir, auth, online, kick, players = null, gateways 
     try {
       if (route[0] === 'login' && method === 'POST') {
         const { username, password } = await readJson(req)
-        const user = await auth.authenticate(username, password, `${req.socket.remoteAddress}:${String(username).toLowerCase()}`, req.socket.remoteAddress)
+        const ip = clientIp(req)
+        const user = await auth.authenticate(username, password, `${ip}:${String(username).toLowerCase()}`, ip)
         if (!user.admin) throw new AuthError('forbidden', 'This account is not an administrator', 403)
         return send(res, 200, { token: auth.issueToken(user), name: user.name }), true
       }
