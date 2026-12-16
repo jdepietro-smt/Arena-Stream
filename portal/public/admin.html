@@ -132,11 +132,32 @@ const VIDEO_TABS = [['streams', 'Streams'], ['wall', 'Wall'], ['recordings', 'Re
 const isVideo = t => VIDEO_TABS.some(v => v[0] === t)
 let lastVideoTab = 'streams'
 function stopSectionTimers() { clearInterval(ownerTimer); clearInterval(healthTimer); clearInterval(capTimer); clearInterval(commsTimer) }
+// What this person may see: their account's permissions (everything once the owner password is given).
+const can = k => (me.perms || []).includes(k)
+const VIDEO_PERM = { links: 'video.links', recordings: 'video.recordings', decoders: 'video.decoders' }
+const videoTabs = () => VIDEO_TABS.filter(([k]) => can(VIDEO_PERM[k] || 'video.view'))
+function sectionsFor() {
+  const out = []
+  if (can('video.view')) out.push(['video', 'Video'])
+  // Without an account (the shared password) Comms and Admin open with the owner password, as before.
+  if (can('comms.admin') || !me.account) out.push(['comms', 'Comms'])
+  if (can('remote.use')) out.push(['remote', 'Remote access'])
+  if (!me.account || (me.perms || []).some(k => k.startsWith('admin.'))) out.push(['admin', 'Admin'])
+  return out
+}
+// A tab this person may not open (after a permission change, or at sign-in) moves to the first one they may.
+function fixTab() {
+  const secs = sectionsFor().map(x => x[0])
+  if (isVideo(tab)) {
+    if (!secs.includes('video')) tab = secs[0] || 'none'
+    else if (!videoTabs().some(([k]) => k === tab)) tab = lastVideoTab = 'streams'
+  } else if (!secs.includes(tab)) tab = secs.includes('video') ? lastVideoTab : secs[0] || 'none'
+}
 function shell(content) {
-  const sections = [['video', 'Video'], ['comms', 'Comms'], ['remote', 'Remote access'], ['admin', 'Admin']]
+  const sections = sectionsFor()
   const cur = isVideo(tab) ? 'video' : tab
   const go = k => { tab = k === 'video' ? lastVideoTab : k; stopSectionTimers(); refresh() }
-  const subnav = isVideo(tab) ? el('div', { class: 'row', style: 'margin-bottom:14px' }, VIDEO_TABS.map(([k, t]) => el('button', { class: 'b' + (tab === k ? ' pri' : ''), onclick: () => { tab = lastVideoTab = k; refresh() } }, t))) : null
+  const subnav = isVideo(tab) ? el('div', { class: 'row', style: 'margin-bottom:14px' }, videoTabs().map(([k, t]) => el('button', { class: 'b' + (tab === k ? ' pri' : ''), onclick: () => { tab = lastVideoTab = k; refresh() } }, t))) : null
   content = [].concat(subnav ? [subnav] : [], content)
   return [
     el('header', {}, el('h1', {}, 'Arena Portal'),
@@ -281,6 +302,8 @@ function newLinkDialog(stream) {
 // Needs the owner password on top of the normal login; it locks again after 15 idle minutes.
 let owner = { configured: true, unlocked: false, remainingSec: 0 }, adminSub = 'account', ownerTimer = null, healthTimer = null
 const SUBS = [['account', 'Account and security'], ['settings', 'Settings'], ['monitor', 'Monitoring'], ['encoders', 'Encoder control'], ['updates', 'Software updates'], ['health', 'Server health'], ['capacity', 'Capacity test'], ['activity', 'Activity and links']]
+const SUB_PERM = { account: 'admin.accounts', settings: 'admin.settings', monitor: 'admin.settings', encoders: 'admin.encoders', updates: 'admin.updates', health: 'admin.servers', capacity: 'admin.servers', activity: 'admin.activity' }
+const mySubs = () => SUBS.filter(([k]) => (owner.perms || []).includes(SUB_PERM[k]))
 
 async function oapi(path, method = 'GET', body) {
   const r = await fetch('/portal/api/owner' + path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
@@ -302,14 +325,16 @@ async function adminRender() {
   try { owner = await oapi('/status') } catch (e) { if (e.message === 'signed out') return }
   const body = $app.querySelector('main')
   if (!body) return $app.replaceChildren(...shell(el('div')))
-  if (!owner.unlocked) return body.replaceChildren(lockCard())
+  const subs = mySubs()
+  if (!owner.unlocked || !subs.length) return body.replaceChildren(lockCard())
+  if (!subs.some(([k]) => k === adminSub)) adminSub = subs[0][0]
   const content = el('div')
   body.replaceChildren(
     el('div', { class: 'row', style: 'margin-bottom:14px;flex-wrap:wrap' },
-      SUBS.map(([k, t]) => el('button', { class: 'b' + (adminSub === k ? ' pri' : ''), onclick: () => { adminSub = k; adminRender() } }, t)),
+      subs.map(([k, t]) => el('button', { class: 'b' + (adminSub === k ? ' pri' : ''), onclick: () => { adminSub = k; adminRender() } }, t)),
       el('div', { class: 'sp' }),
-      owner.viaAccount ? el('span', { class: 'hint' }, 'Signed in as an admin account') : el('span', { class: 'hint', id: 'ownerLeft' }, 'Owner unlocked, locks in ' + mmss(owner.remainingSec)),
-      owner.viaAccount ? null : el('button', { class: 'b', onclick: async () => { await oapi('/logout', 'POST'); adminRender() } }, 'Lock now')),
+      owner.viaAccount ? el('span', { class: 'hint' }, owner.all ? 'Signed in as an admin account' : 'What your account may change') : el('span', { class: 'hint', id: 'ownerLeft' }, 'Owner unlocked, locks in ' + mmss(owner.remainingSec)),
+      owner.viaAccount ? null : el('button', { class: 'b', onclick: async () => { await oapi('/logout', 'POST'); me = await api('/me'); adminRender() } }, 'Lock now')),
     content)
   let left = owner.remainingSec
   if (!owner.viaAccount) ownerTimer = setInterval(() => { left = Math.max(0, left - 1); const n = document.getElementById('ownerLeft'); if (n) n.textContent = 'Owner unlocked, locks in ' + mmss(left); if (left === 0) adminRender() }, 1000)
@@ -328,7 +353,7 @@ async function adminRender() {
 function lockCard(then) {
   const err = msgBox()
   const pw = el('input', { type: 'password', placeholder: 'Owner password', autocomplete: 'off' })
-  const go = async () => { try { await oapi('/login', 'POST', { password: pw.value }); (then || adminRender)() } catch (e) { flash(err, e.message) } }
+  const go = async () => { try { await oapi('/login', 'POST', { password: pw.value }); me = await api('/me'); (then || adminRender)() } catch (e) { flash(err, e.message) } }
   pw.addEventListener('keydown', e => e.key === 'Enter' && go())
   setTimeout(() => pw.focus(), 50)
   return el('div', { class: 'card', style: 'margin:6vh auto' }, el('h2', {}, 'Owner area'),
@@ -377,27 +402,73 @@ async function commsDialog(u, done) {
   document.body.append(dlg)
 }
 
+// Which permissions an account has, grouped like the portal's sections.
+function permsDialog(u, defs, done) {
+  const err = msgBox()
+  const sel = new Set(u.perms)
+  const close = () => dlg.remove()
+  const groups = [...new Set(defs.map(d => d.section))]
+  const boxes = groups.map(g => el('div', { style: 'margin:4px 0 8px' }, el('div', { class: 'hint', style: 'margin:0 0 2px;text-transform:uppercase;letter-spacing:.06em' }, g),
+    defs.filter(d => d.section === g).map(d => { const c = el('input', { type: 'checkbox', checked: sel.has(d.key) }); c.addEventListener('change', () => { c.checked ? sel.add(d.key) : sel.delete(d.key) })
+      return el('label', { class: 'check', style: 'flex-direction:row;gap:8px;color:var(--text);align-items:flex-start' }, c, el('span', {}, d.label, el('span', { class: 'hint', style: 'display:block;margin:0' }, d.hint))) })))
+  const go = async () => { try { await oapi('/users/' + encodeURIComponent(u.username) + '/perms', 'POST', { perms: [...sel] }); close(); done() } catch (e) { flash(err, e.message) } }
+  const dlg = el('div', { class: 'modal', onclick: e => e.target === dlg && close() }, el('div', { class: 'card', style: 'max-width:520px' },
+    el('h2', {}, 'Permissions: ' + u.username), el('div', { class: 'hint' }, 'What this account can see and do. Changes apply on their next page load.'), ...boxes, err,
+    el('div', { class: 'row' }, el('button', { class: 'b pri', onclick: go }, 'Save'), el('button', { class: 'b', onclick: close }, 'Cancel'))))
+  document.body.append(dlg)
+}
+
+// Bring accounts over from another portal (Hillsboro's, Ashburn's): same usernames and passwords.
+function importCard(done) {
+  const err = msgBox()
+  const url = el('input', { type: 'text', placeholder: 'https://5.78.236.254', autocomplete: 'off' })
+  const user = el('input', { type: 'text', placeholder: 'Admin username there', autocomplete: 'off' })
+  const pw = el('input', { type: 'password', placeholder: 'Its password', autocomplete: 'new-password' })
+  const go = el('button', { class: 'b', onclick: async () => {
+    go.disabled = true; err.textContent = ''
+    try {
+      const r = await oapi('/users/import', 'POST', { url: url.value, username: user.value, password: pw.value })
+      pw.value = ''
+      flash(err, (r.added.length ? 'Added ' + r.added.join(', ') + '.' : 'Nobody new to add.') + (r.skipped.length ? ' Already here (left as they are): ' + r.skipped.join(', ') + '.' : '') + (r.added.length ? ' Check their permissions below.' : ''), true)
+      done()
+    } catch (e) { flash(err, e.message) }
+    go.disabled = false
+  } }, 'Import accounts')
+  return el('div', { class: 'card', style: 'max-width:420px;margin:0' }, el('h2', {}, 'Import accounts from another portal'),
+    el('div', { class: 'hint' }, 'Copies every account from another Arena Portal, with the same usernames and passwords. Accounts that already exist here are left alone. Sign in with an admin account of that portal (it must be updated to this version).'),
+    url, user, pw, go, err)
+}
+
 async function usersCard() {
   const card = el('div', { class: 'card', style: 'max-width:760px;margin:0' })
   const m = msgBox()
   const draw = async () => {
-    const { users, sharedLogin } = await oapi('/users')
+    const { users, sharedLogin, permDefs, presets, presetLabels } = await oapi('/users')
+    card._draw = draw
+    const accessSel = (cur, onPick) => {
+      const s2 = el('select', {}, Object.keys(presets).map(k => el('option', { value: k, selected: cur === k }, presetLabels[k])), cur === 'custom' ? el('option', { value: 'custom', selected: true }, 'Custom') : null)
+      s2.addEventListener('change', () => onPick(s2.value, s2))
+      return s2
+    }
     const name = el('input', { type: 'text', placeholder: 'Username', autocomplete: 'off' })
     const pw = el('input', { type: 'password', placeholder: 'Password (10+ characters)', autocomplete: 'new-password' })
     const pname = el('input', { type: 'text', placeholder: 'Full name (optional)', autocomplete: 'off' })
     const pemail = el('input', { type: 'text', placeholder: 'Email address (optional)', autocomplete: 'off' })
-    const role = el('select', {}, el('option', { value: 'user' }, 'User'), el('option', { value: 'admin' }, 'Admin (opens this area without a second password)'))
-    const add = async () => { try { const r = await oapi('/users', 'POST', { username: name.value, password: pw.value, role: role.value, name: pname.value, email: pemail.value }); flash(m, 'Account created.', true); draw() } catch (e) { flash(m, e.message) } }
+    let newAccess = 'viewer'
+    const role = accessSel('viewer', v => { newAccess = v })
+    const add = async () => { try { await oapi('/users', 'POST', { username: name.value, password: pw.value, perms: presets[newAccess], name: pname.value, email: pemail.value }); flash(m, 'Account created.', true); draw() } catch (e) { flash(m, e.message) } }
     card.replaceChildren(el('h2', {}, 'Portal users'),
-      el('div', { class: 'hint' }, 'Named logins for the portal. An Admin account opens this Admin area straight away; a User account (or the shared password) needs the owner password for it.'),
+      el('div', { class: 'hint' }, 'One account per person, for this portal and (linked) for Comms. Access sets what they can see and do: pick a preset, or Permissions for exactly which parts. Admin parts open without the owner password for an account that has them.'),
       users.length ? el('table', { style: 'min-width:0' }, el('tbody', {}, users.map(u => el('tr', {},
-        el('td', {}, el('div', {}, u.username), u.name || u.email ? el('div', { class: 'hint', style: 'margin:0' }, [u.name, u.email].filter(Boolean).join('  ·  ')) : null), el('td', {}, (() => { const r = el('select', {}, el('option', { value: 'user', selected: u.role === 'user' }, 'User'), el('option', { value: 'admin', selected: u.role === 'admin' }, 'Admin')); r.addEventListener('change', async () => { try { await oapi('/users/' + encodeURIComponent(u.username) + '/role', 'POST', { role: r.value }); flash(m, u.username + ' is now ' + r.value + '.', true) } catch (e) { flash(m, e.message); draw() } }); return r })()),
+        el('td', {}, el('div', {}, u.username), u.name || u.email ? el('div', { class: 'hint', style: 'margin:0' }, [u.name, u.email].filter(Boolean).join('  ·  ')) : null),
+        el('td', {}, accessSel(u.access, async (v, s2) => { try { await oapi('/users/' + encodeURIComponent(u.username) + '/perms', 'POST', { perms: presets[v] }); flash(m, u.username + ': ' + presetLabels[v] + '.', true); draw() } catch (e) { flash(m, e.message); s2.value = u.access } })),
         el('td', {}, el('div', { class: 'row', style: 'justify-content:flex-end' },
+          el('button', { class: 'b', onclick: () => permsDialog(u, permDefs, () => { flash(m, 'Permissions saved for ' + u.username + '.', true); draw() }) }, 'Permissions'),
           el('button', { class: 'b', onclick: () => profileDialog('Profile: ' + u.username, u, async p => { await oapi('/users/' + encodeURIComponent(u.username) + '/profile', 'POST', p); draw() }) }, 'Edit profile'),
           el('button', { class: 'b', onclick: async () => { const n = prompt('New password for ' + u.username + ' (10+ characters)'); if (!n) return; try { const r = await oapi('/users/' + encodeURIComponent(u.username) + '/password', 'POST', { password: n }); flash(m, 'Password changed; ' + u.username + ' is signed out.' + (r.commsNote ? ' ' + r.commsNote : (u.commsLinked ? ' Their Comms password changed too.' : '')), !r.commsNote) } catch (e) { flash(m, e.message) } } }, 'Set password'),
           el('button', { class: 'b', onclick: async () => { if (confirm('Delete the account ' + u.username + '?' + (u.commsLinked ? ' Their Comms login will be disabled (not deleted).' : ''))) { try { const r = await oapi('/users/' + encodeURIComponent(u.username), 'DELETE'); if (r.commsNote) alert(r.commsNote); draw() } catch (e) { flash(m, e.message) } } } }, 'Delete'))))))) : el('div', { class: 'hint' }, 'No accounts yet. Only the shared portal password signs in.'),
-      el('div', { class: 'row' }, name, pw), el('div', { class: 'row' }, pname, pemail), el('div', { class: 'row' }, role), el('div', { class: 'row' }, el('button', { class: 'b pri', onclick: add }, 'Add account'), m),
-      el('label', { class: 'check', style: 'flex-direction:row;gap:8px;color:var(--text)' }, el('input', { type: 'checkbox', checked: sharedLogin, onchange: async e => { try { await oapi('/settings', 'POST', { settings: { sharedLogin: e.target.checked } }); flash(m, 'Saved.', true) } catch (err) { flash(m, err.message) } } }),
+      el('div', { class: 'row' }, name, pw), el('div', { class: 'row' }, pname, pemail), el('div', { class: 'row' }, el('span', { class: 'hint', style: 'margin:0' }, 'Access'), role), el('div', { class: 'row' }, el('button', { class: 'b pri', onclick: add }, 'Add account'), m),
+      el('label', { class: 'check', style: 'flex-direction:row;gap:8px;color:var(--text)' }, el('input', { type: 'checkbox', checked: sharedLogin, onchange: async e => { try { await oapi('/users/shared-login', 'POST', { on: e.target.checked }); flash(m, 'Saved.', true) } catch (err) { flash(m, err.message); e.target.checked = !e.target.checked } } }),
         el('span', {}, 'The shared portal password can still sign in (turn off once everyone has an account)')))
   }
   await draw()
@@ -419,9 +490,10 @@ async function accountSection(box) {
   const sm = msgBox()
   const [act] = await Promise.all([oapi('/activity?limit=300')])
   const rows = act.entries.filter(e => e.action === 'login' || e.action === 'login.fail' || e.action.startsWith('owner.login') || e.action.startsWith('account.')).slice(0, 25)
+  const uc = await usersCard()
   box.replaceChildren(
     el('div', { class: 'row', style: 'align-items:flex-start;flex-wrap:wrap;gap:16px' },
-      await usersCard(),
+      uc, importCard(() => uc._draw && uc._draw()),
       mkForm('admin', 'Shared portal password', 'The one password everyone can use if shared sign-in is on. Changing it signs everyone out, this browser included.'),
       mkForm('owner', 'Owner password', owner.viaAccount ? 'Only needed to open this area from the shared password or a plain user account. Changing it signs everyone out.' : 'Protects this Admin area. Changing it signs everyone out.'),
       el('div', { class: 'card', style: 'max-width:420px;margin:0' }, el('h2', {}, 'Sessions'), el('div', { class: 'hint' }, 'Signs out every browser that is logged in to the portal, including this one.'),
@@ -439,6 +511,7 @@ const SETTING_TEXT = {
   thumbEverySec: ['Thumbnail refresh (seconds)', 'Seconds between pictures.'],
   defaultLinkExpiryMin: ['Default link expiry (minutes)', 'Used when a link is created without choosing one. 0 means no expiry.'],
   requireLinkPassword: ['Require a password on every link', 'The Create link form refuses a link without one.'],
+  movedTo: ['This portal moved to', 'Only on a portal that was replaced: its page sends everyone to this address, for example https://178.156.246.225. Empty keeps it in use. Add ?stay to the address to open it anyway.'],
   scheduleTz: ['Schedule time zone', 'The time zone the times on Encoder control schedules are written in, for example America/New_York. Daylight saving is handled.'],
 }
 async function settingsSection(box) {
@@ -1096,7 +1169,7 @@ async function commsPage() {
   const content = el('div')
   $app.replaceChildren(...shell(content))
   try { owner = await oapi('/status') } catch (e) { return }
-  if (!owner.unlocked) return content.replaceChildren(lockCard(refresh))
+  if (!(owner.perms || []).includes('comms.admin')) return content.replaceChildren(lockCard(refresh))
   try { await commsSection(content) } catch (e) { if (e.message !== 'locked' && e.message !== 'signed out') content.replaceChildren(el('div', { class: 'err' }, e.message)) }
 }
 function remotePage() {
@@ -1357,6 +1430,8 @@ async function recClips() {
 }
 
 async function refresh() {
+  fixTab()
+  if (tab === 'none') return $app.replaceChildren(...shell(el('div', { class: 'card', style: 'max-width:520px;margin:0' }, el('h2', {}, 'Nothing to show yet'), el('div', { class: 'hint' }, 'Your account has no permissions yet. Ask a portal admin to give you some.'))))
   if (tab === 'admin') { $app.replaceChildren(...shell(el('div'))); return adminRender() }
   if (tab === 'comms') return commsPage()
   if (tab === 'remote') return remotePage()

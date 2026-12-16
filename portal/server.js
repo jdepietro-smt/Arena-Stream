@@ -19,6 +19,7 @@ const os = require('node:os')
 const { execFile } = require('node:child_process')
 const { openStore } = require('./lib/store')
 const { openAdmin, SETTINGS, USERNAME, ROLES, cleanProfile } = require('./lib/admin')
+const permsLib = require('./lib/perms')
 const commsLib = require('./lib/comms')
 const { createThumbs } = require('./lib/thumbs')
 const { createLocalHost, createRemoteHost } = require('./lib/host')
@@ -150,6 +151,24 @@ function createPortal(cfg) {
   // user, or the shared password) has to unlock it with the owner password.
   const roleOf = u => (u ? u.role || 'admin' : '')
   const accountAdmin = req => { const n = sessionUser(req); return !!n && roleOf(admin.user(n)) === 'admin' }
+  // What the person behind a request may do: an account's permissions, the shared password's video access,
+  // or everything once the owner password has been given.
+  const accountPerms = req => { const n = sessionUser(req); return n ? permsLib.permsOf(admin.user(n)) : null }
+  const permsFor = req => new Set(ownerCookieValid(req) ? permsLib.ALL : accountPerms(req) || permsLib.SHARED)
+  const actor = req => sessionUser(req) || 'admin'
+  // The permission each owner call needs (any one of the list). Anything not named needs the top one.
+  const ownerNeed = sub => {
+    if (/^users\/[^/]+\/comms$/.test(sub)) return ['admin.accounts']
+    if (sub.startsWith('comms')) return ['comms.admin']
+    if (sub === 'settings' || sub.startsWith('monitor')) return ['admin.settings']
+    if (sub.startsWith('updates')) return ['admin.updates']
+    if (sub.startsWith('encoders') || sub.startsWith('schedules')) return ['admin.encoders']
+    if (sub === 'health' || sub.startsWith('mediaserver') || sub.startsWith('captest') || sub.startsWith('services/')) return ['admin.servers']
+    if (sub === 'activity') return ['admin.activity', 'admin.accounts']
+    if (sub === 'links') return ['admin.activity']
+    return ['admin.accounts']
+  }
+  const ADMIN_PERMS = permsLib.ALL.filter(k => k.startsWith('admin.') || k.startsWith('comms.'))
   const ownerCookieValid = req => {
     const v = auth.unsign(auth.parseCookies(req.headers.cookie).arena_owner, cfg.secret)
     if (!v) return 0
@@ -248,6 +267,8 @@ function createPortal(cfg) {
       res.writeHead(301, { Location: `https://${req.headers.host}${req.url}` }); return res.end()
     }
     if (p === '/portal') { res.writeHead(301, { Location: '/portal/' }); return res.end() }
+    // A portal that was replaced by the main one sends people there (its API keeps working, for the account import).
+    if (p === '/portal/' && m === 'GET' && S().movedTo && !url.searchParams.has('stay')) { res.writeHead(302, { Location: S().movedTo + '/portal/' }); return res.end() }
     if (p === '/portal/' && m === 'GET') return send(res, 200, readPublic('admin.html'))
 
     // Admin API
@@ -286,7 +307,7 @@ function createPortal(cfg) {
     if (p === '/portal/api/me') {
       const s = S()
       const mu = admin.user(sessionUser(req))
-      return send(res, 200, { ok: true, user: sessionUser(req), name: mu ? mu.name || '' : '', email: mu ? mu.email || '' : '', role: roleOf(mu), publicBase: publicBase(), defaultExpiryMin: s.defaultLinkExpiryMin, requireLinkPassword: s.requireLinkPassword })
+      return send(res, 200, { ok: true, user: sessionUser(req), name: mu ? mu.name || '' : '', email: mu ? mu.email || '' : '', role: roleOf(mu), perms: [...permsFor(req)], account: !!mu, publicBase: publicBase(), defaultExpiryMin: s.defaultLinkExpiryMin, requireLinkPassword: s.requireLinkPassword })
     }
     if (p === '/portal/api/profile' && m === 'POST') {   // an account edits its own name and email
       const u = admin.user(sessionUser(req))
@@ -299,6 +320,12 @@ function createPortal(cfg) {
       return send(res, 200, { ok: true, ...prof })
     }
     if (p.startsWith('/portal/api/owner/')) return ownerApi(req, res, p, m)
+
+    // The video side, by permission.
+    const can = permsFor(req)
+    if (p === '/portal/api/links' && m === 'GET' && !can.has('video.links')) return send(res, 200, { links: [] })
+    const needV = p.startsWith('/portal/api/links') ? 'video.links' : p.startsWith('/portal/api/rec/') ? 'video.recordings' : p.startsWith('/portal/api/decoders') ? 'video.decoders' : 'video.view'
+    if (!can.has(needV)) return send(res, 403, { error: 'your account does not have permission for this', perm: needV })
 
     if (p === '/portal/api/streams' && m === 'GET') {
       const [list, readers] = await Promise.all([encoders(), readerCounts()])
@@ -363,14 +390,14 @@ function createPortal(cfg) {
         pwHash: b.password ? auth.hashPassword(String(b.password).slice(0, 128)) : '',
       }
       store.putLink(l)
-      admin.audit('admin', 'link.create', `${l.id} ${l.stream}${l.expiresAt ? '' : ' (no expiry)'}${l.pwHash ? ' (password)' : ''}`, clientIp(req))
+      admin.audit(actor(req), 'link.create', `${l.id} ${l.stream}${l.expiresAt ? '' : ' (no expiry)'}${l.pwHash ? ' (password)' : ''}`, clientIp(req))
       return send(res, 200, { link: publicLink(l) })
     }
     let mm
     if ((mm = p.match(/^\/portal\/api\/links\/([a-z0-9]+)$/))) {
       const l = store.link(mm[1])
       if (!l) return send(res, 404, { error: 'no such link' })
-      if (m === 'DELETE') { l.revoked = true; store.putLink(l); admin.audit('admin', 'link.revoke', `${l.id} ${l.stream}`, clientIp(req)); return send(res, 200, { link: publicLink(l) }) }
+      if (m === 'DELETE') { l.revoked = true; store.putLink(l); admin.audit(actor(req), 'link.revoke', `${l.id} ${l.stream}`, clientIp(req)); return send(res, 200, { link: publicLink(l) }) }
       if (m === 'GET') return send(res, 200, { link: publicLink(l), recent: store.views(l.id).slice(-50).reverse() })
     }
 
@@ -378,7 +405,7 @@ function createPortal(cfg) {
     if (p.startsWith('/portal/api/rec/')) {
       if (!cfg.recorderToken) return send(res, 404, { error: 'recording is not installed on this server (see recorder/deploy/install.sh)' })
       const sub2 = p.slice('/portal/api/rec/'.length), qs = new URL(req.url, 'http://x').search
-      const who = 'admin'
+      const who = actor(req)
       let rm
       try {
         if (sub2 === 'status' && m === 'GET') return send(res, 200, await recGet('/status'))
@@ -456,7 +483,7 @@ function createPortal(cfg) {
     if ((mm = p.match(/^\/portal\/api\/decoders\/([^/]+)\/want$/)) && m === 'POST') {
       const b = await readJson(req)
       if (!b || typeof b.stream !== 'string') return send(res, 400, { error: 'stream required ("" disconnects)' })
-      admin.audit('admin', 'decoder.want', `${decodeURIComponent(mm[1])} -> ${b.stream || '(disconnect)'}`, clientIp(req))
+      admin.audit(actor(req), 'decoder.want', `${decodeURIComponent(mm[1])} -> ${b.stream || '(disconnect)'}`, clientIp(req))
       try { return send(res, 200, await dir('/v1/decoder/want', { id: decodeURIComponent(mm[1]), stream: b.stream })) } catch (e) { return send(res, 502, { error: String(e.message) }) }
     }
     send(res, 404, { error: 'not found' })
@@ -690,9 +717,13 @@ function createPortal(cfg) {
     const sub = p.slice('/portal/api/owner/'.length)
 
     if (sub === 'status' && m === 'GET') {
-      if (accountAdmin(req)) return send(res, 200, { configured: !!admin.ownerPwHash, unlocked: true, viaAccount: true, remainingSec: 0, reauth: 'account' })
+      // unlocked: the person can use some of the owner area; perms says which parts. An account with admin permissions
+      // needs no owner password for those; the owner password opens everything for 15 minutes.
       const exp = ownerCookieValid(req)
-      return send(res, 200, { configured: !!admin.ownerPwHash, unlocked: !!exp, viaAccount: false, remainingSec: exp ? Math.max(0, Math.round((exp - Date.now()) / 1000)) : 0, reauth: 'owner' })
+      const ap = accountPerms(req) || []
+      const own = ap.filter(k => ADMIN_PERMS.includes(k))
+      if (exp) return send(res, 200, { configured: !!admin.ownerPwHash, unlocked: true, viaAccount: false, remainingSec: Math.max(0, Math.round((exp - Date.now()) / 1000)), reauth: 'owner', perms: permsLib.ALL })
+      return send(res, 200, { configured: !!admin.ownerPwHash, unlocked: own.length > 0, viaAccount: own.length > 0, remainingSec: 0, reauth: own.length ? 'account' : 'owner', perms: ap, all: own.length === ADMIN_PERMS.length })
     }
     if (sub === 'login' && m === 'POST') {
       if (!admin.ownerPwHash) return send(res, 503, { error: 'no owner password is set; see the portal README' })
@@ -709,9 +740,11 @@ function createPortal(cfg) {
     }
 
     // Everything below needs the owner unlock; each call keeps it alive for another 15 minutes.
-    const viaAccount = accountAdmin(req)
-    if (!viaAccount && !ownerCookieValid(req)) return send(res, 403, { error: 'owner password needed', locked: true })
-    if (!viaAccount) res.setHeader('Set-Cookie', ownerCookie(req))   // the owner-password unlock slides; an admin account stays signed in
+    const need = ownerNeed(sub)
+    const ap = accountPerms(req)
+    const viaAccount = !!ap && need.some(k => ap.includes(k))
+    if (!viaAccount && !ownerCookieValid(req)) return send(res, 403, { error: ap && ap.some(k => ADMIN_PERMS.includes(k)) ? 'your account does not have permission for this' : 'owner password needed', locked: true, perm: need[0] })
+    if (!viaAccount) res.setHeader('Set-Cookie', ownerCookie(req))   // the owner-password unlock slides; an account with the permission stays signed in
 
     if (sub === 'settings' && m === 'GET') return send(res, 200, { settings: S(), defs: SETTINGS, installed: { relayLatencyMs: cfg.relayLatencyMs, publicBase: cfg.publicBase } })
     if (sub === 'settings' && m === 'POST') {
@@ -736,7 +769,7 @@ function createPortal(cfg) {
       admin.audit('owner', `account.password.${b.which}`, 'changed; all sessions signed out', ip)
       return send(res, 200, { ok: true, signedOut: true })
     }
-    if (sub === 'users' && m === 'GET') return send(res, 200, { users: admin.users().sort((a, b) => a.username.localeCompare(b.username)), sharedLogin: S().sharedLogin })
+    if (sub === 'users' && m === 'GET') return send(res, 200, { users: admin.users().sort((a, b) => a.username.localeCompare(b.username)), sharedLogin: S().sharedLogin, permDefs: permsLib.PERMS, presets: permsLib.PRESETS, presetLabels: permsLib.PRESET_LABELS })
     if (sub === 'users' && m === 'POST') {
       const b = await readJson(req)
       const name = b ? String(b.username || '').trim() : ''
@@ -746,11 +779,12 @@ function createPortal(cfg) {
       if (pw.length < MIN_PW) return send(res, 400, { error: `use at least ${MIN_PW} characters` })
       const role = b.role === undefined ? 'user' : b.role
       if (!ROLES.includes(role)) return send(res, 400, { error: 'role must be admin or user' })
-      let prof
-      try { prof = cleanProfile(b) } catch (e) { return send(res, 400, { error: e.message }) }
+      let prof, plist = null
+      try { prof = cleanProfile(b); if (b.perms !== undefined) plist = permsLib.clean(b.perms) } catch (e) { return send(res, 400, { error: e.message }) }
       admin.setUser(name, auth.hashPassword(pw), role)
+      if (plist) admin.setPerms(name, plist)
       admin.setProfile(name, prof)
-      admin.audit('owner', 'account.user.create', `${name} (${role})`, ip)
+      admin.audit(actor(req), 'account.user.create', `${name} (${plist ? permsLib.presetOf(plist) : role})`, ip)
       let commsNote = ''
       if (b.comms && b.comms.link) { commsNote = await commsTry(() => commsSync(name, { password: pw, groups: b.comms.groups })); admin.audit('owner', 'comms.link', name + (commsNote ? ' (failed)' : ''), ip) }
       return send(res, 200, { ok: true, users: admin.users(), commsNote })
@@ -761,7 +795,7 @@ function createPortal(cfg) {
       if (!S().sharedLogin && admin.users().length <= 1 && admin.user(name)) return send(res, 400, { error: 'this is the last account and shared sign-in is off; turn shared sign-in on first' })
       const commsNote = admin.commsLink(name) ? await commsTry(() => commsDisable(name)) : ''
       if (!admin.deleteUser(name)) return send(res, 404, { error: 'no such user' })
-      admin.audit('owner', 'account.user.delete', name, ip)
+      admin.audit(actor(req), 'account.user.delete', name, ip)
       return send(res, 200, { ok: true, users: admin.users(), commsNote })
     }
     if ((um = sub.match(/^users\/([^/]+)\/profile$/)) && m === 'POST') {
@@ -771,7 +805,7 @@ function createPortal(cfg) {
       let prof
       try { prof = cleanProfile(b) } catch (e) { return send(res, 400, { error: e.message }) }
       admin.setProfile(name, prof)
-      admin.audit('owner', 'account.user.profile', name, ip)
+      admin.audit(actor(req), 'account.user.profile', name, ip)
       const commsNote = admin.commsLink(name) ? await commsTry(() => commsSync(name)) : ''
       return send(res, 200, { ok: true, users: admin.users(), commsNote })
     }
@@ -781,8 +815,63 @@ function createPortal(cfg) {
       if (!b || !ROLES.includes(b.role)) return send(res, 400, { error: 'role must be admin or user' })
       if (!admin.user(name)) return send(res, 404, { error: 'no such user' })
       admin.setRole(name, b.role)
-      admin.audit('owner', 'account.user.role', `${name} -> ${b.role}`, ip)
+      admin.audit(actor(req), 'account.user.role', `${name} -> ${b.role}`, ip)
       return send(res, 200, { ok: true, users: admin.users() })
+    }
+    if ((um = sub.match(/^users\/([^/]+)\/perms$/)) && m === 'POST') {
+      const name = decodeURIComponent(um[1])
+      const u = admin.user(name)
+      if (!u) return send(res, 404, { error: 'no such user' })
+      const b = await readJson(req)
+      let plist
+      try { plist = permsLib.clean(b && b.perms) } catch (e) { return send(res, 400, { error: e.message }) }
+      // Nobody locks themselves out of managing accounts by accident (the owner password still could).
+      if (u.username === sessionUser(req) && !ownerCookieValid(req) && !plist.includes('admin.accounts')) return send(res, 400, { error: 'you cannot take Accounts and permissions away from yourself; another admin or the owner password can' })
+      const before = permsLib.permsOf(u)
+      admin.setPerms(u.username, plist)
+      admin.audit(actor(req), 'account.user.perms', `${u.username}: ${permsLib.presetOf(plist)} (${plist.join(', ') || 'nothing'})${before.join() === plist.join() ? '' : ''}`, ip)
+      return send(res, 200, { ok: true, users: admin.users() })
+    }
+    if (sub === 'users/shared-login' && m === 'POST') {
+      const b = await readJson(req)
+      const on = !!(b && (b.on === true || b.on === 'true'))
+      if (!on && !admin.users().length) return send(res, 400, { error: 'create an account first, or nobody could sign in' })
+      const changed = admin.patchSettings({ sharedLogin: on })
+      for (const [k, v] of Object.entries(changed)) admin.audit(actor(req), 'settings.change', `${k}: ${JSON.stringify(v.from)} -> ${JSON.stringify(v.to)}`, ip)
+      return send(res, 200, { ok: true, sharedLogin: S().sharedLogin })
+    }
+    // Accounts move between portals with their password hashes, so everyone keeps their password.
+    if (sub === 'users/export' && m === 'GET') {
+      admin.audit(actor(req), 'account.export', `${admin.users().length} accounts`, ip)
+      return send(res, 200, { users: admin.exportUsers(), from: publicBase() || req.headers.host || '' })
+    }
+    if (sub === 'users/import' && m === 'POST') {
+      const b = await readJson(req) || {}
+      let u
+      try { u = commsLib.parseUrl(b.url) } catch (e) { return send(res, 400, { error: e.message }) }
+      if (u.protocol !== 'https:' && !/^(127\.|localhost$)/.test(u.hostname)) return send(res, 400, { error: 'the other portal\'s address must start with https://' })
+      const from = u.origin
+      const f = (path, opt = {}) => (cfg.fetchImpl || fetch)(from + path, { ...opt, signal: AbortSignal.timeout(10000) })
+      let list
+      try {
+        const lr = await f('/portal/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: String(b.username || ''), password: String(b.password || '') }) })
+        if (lr.status === 401) return send(res, 400, { error: 'the other portal refused that username and password' })
+        if (lr.status === 429) return send(res, 400, { error: 'the other portal says too many attempts; wait a minute' })
+        if (!lr.ok) return send(res, 502, { error: 'the other portal answered HTTP ' + lr.status })
+        const cookie = lr.headers.getSetCookie().map(c => c.split(';')[0]).join('; ')
+        const er = await f('/portal/api/owner/users/export', { headers: { Cookie: cookie } })
+        const ej = await er.json().catch(() => ({}))
+        if (er.status === 404) return send(res, 400, { error: 'the other portal is too old to export accounts; update it first (bash portal/deploy/install.sh there)' })
+        if (er.status === 403) return send(res, 400, { error: 'that account cannot manage accounts on the other portal; use an admin account' })
+        if (!er.ok || !Array.isArray(ej.users)) return send(res, 502, { error: ej.error || 'the other portal answered HTTP ' + er.status })
+        list = ej.users
+        f('/portal/api/logout', { method: 'POST', headers: { Cookie: cookie } }).catch(() => {})
+      } catch (e) {
+        return send(res, 502, { error: 'could not reach ' + from + ' (' + (e.name === 'TimeoutError' ? 'no answer' : e.cause?.code || e.message) + ')' })
+      }
+      const r = admin.importUsers(list)
+      admin.audit(actor(req), 'account.import', `from ${from}: added ${r.added.join(', ') || 'nobody'}${r.skipped.length ? '; already here or unusable: ' + r.skipped.join(', ') : ''}`, ip)
+      return send(res, 200, { ok: true, ...r, users: admin.users() })
     }
     if ((um = sub.match(/^users\/([^/]+)\/password$/)) && m === 'POST') {
       const name = decodeURIComponent(um[1])
@@ -792,7 +881,7 @@ function createPortal(cfg) {
       const pw = String((b && b.password) || '')
       if (pw.length < MIN_PW) return send(res, 400, { error: `use at least ${MIN_PW} characters` })
       admin.setUser(u.username, auth.hashPassword(pw))
-      admin.audit('owner', 'account.user.password', u.username, ip)
+      admin.audit(actor(req), 'account.user.password', u.username, ip)
       const commsNote = admin.commsLink(u.username) ? await commsTry(() => commsSync(u.username, { password: pw })) : ''
       return send(res, 200, { ok: true, commsNote })
     }

@@ -3,6 +3,7 @@
 // settings and the activity log. One JSON file, written atomically.
 const fs = require('node:fs')
 const path = require('node:path')
+const perms = require('./perms')
 
 const MAX_AUDIT = 3000
 
@@ -20,6 +21,7 @@ const SETTINGS = {
   alertsEnabled:        { type: 'bool', def: true },                   // send alerts to the webhook
   alertWebhook:         { type: 'webhook', def: '' },                  // where alerts are posted (Slack, Teams, a pager)
   sharedLogin:          { type: 'bool', def: true },                   // the one shared portal password still works at sign-in
+  movedTo:              { type: 'url', def: '' },                      // this portal was replaced: its page sends people there
 }
 
 function cleanSetting(key, v) {
@@ -85,7 +87,7 @@ function openAdmin(dir) {
       return changed
     },
     // Named portal accounts. `ver` changes with the password, which ends that user's sessions.
-    users: () => Object.values(data.users).map(u => ({ username: u.username, role: u.role || 'admin', name: u.name || '', email: u.email || '', createdAt: u.createdAt, ver: u.ver, commsLinked: !!u.comms })),
+    users: () => Object.values(data.users).map(u => { const p = perms.permsOf(u); return { username: u.username, role: u.role || 'admin', perms: p, access: perms.presetOf(p), name: u.name || '', email: u.email || '', createdAt: u.createdAt, ver: u.ver, commsLinked: !!u.comms } }),
     user: name => data.users[String(name).toLowerCase()] || null,
     // role: 'admin' (the Admin area opens without a second password) or 'user'. An account made before
     // roles existed has none, and counts as admin. A password change keeps the role.
@@ -104,8 +106,33 @@ function openAdmin(dir) {
     setRole(name, role) {
       const u = data.users[String(name).toLowerCase()]
       if (!u) return false
-      u.role = role; flush(); return true
+      u.role = role; delete u.perms; flush(); return true
     },
+    // An account's permissions (see lib/perms.js). role follows: 'admin' for everything, otherwise 'user'.
+    setPerms(name, list) {
+      const u = data.users[String(name).toLowerCase()]
+      if (!u) return false
+      u.perms = perms.clean(list)
+      u.role = u.perms.length === perms.ALL.length ? 'admin' : 'user'
+      flush(); return true
+    },
+    // Accounts brought in from another portal (same password hashes, so the same passwords keep working).
+    // An account that already exists here is left alone. Returns [added names], [skipped names].
+    importUsers(list) {
+      const added = [], skipped = []
+      for (const x of list) {
+        const key = String(x.username || '').toLowerCase()
+        if (!USERNAME.test(String(x.username || '')) || !/^s1\$/.test(String(x.pwHash || ''))) { skipped.push(String(x.username || '?')); continue }
+        if (data.users[key]) { skipped.push(data.users[key].username); continue }
+        const p = perms.permsOf(x)
+        data.users[key] = { username: String(x.username), pwHash: String(x.pwHash), role: p.length === perms.ALL.length ? 'admin' : 'user', perms: p,
+          name: String(x.name || '').slice(0, 80), email: String(x.email || '').slice(0, 120), createdAt: Number(x.createdAt) || Date.now(), ver: 1 }
+        added.push(String(x.username))
+      }
+      if (added.length) flush()
+      return { added, skipped }
+    },
+    exportUsers: () => Object.values(data.users).map(u => ({ username: u.username, pwHash: u.pwHash, role: u.role || 'admin', ...(Array.isArray(u.perms) ? { perms: u.perms } : {}), name: u.name || '', email: u.email || '', createdAt: u.createdAt })),
     // The Comms connection (address, admin sign-in with the password sealed, pinned certificate), or null.
     get comms() { return data.comms },
     setComms(c) { data.comms = c || null; flush() },

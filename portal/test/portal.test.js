@@ -1306,3 +1306,117 @@ test('media server pairing: the installer code buys the agent key once, and the 
     } finally { p2.server.close() }
   } finally { await t.close(); ag.close() }
 })
+
+test('permissions: each account sees and changes only what it was given', async () => {
+  const t = await setup({ recorder: true })
+  try {
+    await adminLogin(t); await ownerLogin(t)
+    const mk = (username, perms) => post(t, '/portal/api/owner/users', { username, password: username + '-password', perms })
+    assert.equal((await mk('viewer.one', ['video.view'])).status, 200)
+    assert.equal((await mk('comms.one', ['comms.admin'])).status, 200)
+    assert.equal((await mk('ops.one', ['video.decoders', 'admin.encoders', 'nonsense.perm'])).status, 200)
+    assert.equal((await mk('nothing.one', [])).status, 200)
+    const users = (await t.call('/portal/api/owner/users')).body
+    const by = n => users.users.find(u => u.username === n)
+    assert.deepEqual(by('ops.one').perms, ['video.view', 'video.decoders', 'admin.encoders'], 'unknown permissions dropped; route decoders brings watching')
+    assert.equal(by('viewer.one').access, 'viewer'); assert.equal(by('ops.one').access, 'custom')
+    assert.ok(users.permDefs.length >= 10 && users.presets.admin.length === users.permDefs.length)
+
+    const as = async n => { t.resetCookie(); assert.equal((await signIn(t, n, n + '-password')).status, 200) }
+    await as('viewer.one')
+    assert.deepEqual((await t.call('/portal/api/me')).body.perms, ['video.view'])
+    assert.equal((await t.call('/portal/api/streams')).status, 200)
+    assert.equal((await t.call('/portal/api/wall')).status, 200)
+    assert.deepEqual((await t.call('/portal/api/links')).body, { links: [] }, 'no link list without the permission')
+    assert.equal((await post(t, '/portal/api/links', { stream: 'ESPN 1' })).status, 403)
+    assert.equal((await t.call('/portal/api/decoders')).status, 403)
+    assert.equal((await t.call('/portal/api/rec/status')).status, 403)
+    assert.equal((await post(t, '/portal/api/decoders/pc-1/want', { stream: 'ESPN 1' })).status, 403)
+    const st = (await t.call('/portal/api/owner/status')).body
+    assert.equal(st.unlocked, false)
+    assert.equal((await t.call('/portal/api/owner/settings')).status, 403)
+
+    await as('ops.one')
+    assert.equal((await t.call('/portal/api/decoders')).status, 200)
+    assert.equal((await t.call('/portal/api/owner/encoders')).status, 200, 'its admin part opens with no owner password')
+    assert.equal((await t.call('/portal/api/owner/health')).status, 403)
+    assert.equal((await t.call('/portal/api/owner/users')).status, 403)
+    assert.equal((await t.call('/portal/api/owner/users')).body.error, 'your account does not have permission for this')
+    assert.deepEqual((await t.call('/portal/api/owner/status')).body.perms, ['video.view', 'video.decoders', 'admin.encoders'])
+
+    await as('comms.one')
+    assert.equal((await t.call('/portal/api/streams')).status, 403)
+    assert.equal((await t.call('/portal/api/owner/comms')).status, 200)
+    assert.equal((await t.call('/portal/api/owner/users/comms.one/comms', { method: 'DELETE' })).status, 403, 'linking accounts to Comms is account management')
+
+    await as('nothing.one')
+    assert.equal((await t.call('/portal/api/streams')).status, 403)
+    assert.deepEqual((await t.call('/portal/api/me')).body.perms, [])
+    assert.equal((await ownerLogin(t)).status, 200, 'the owner password still opens everything')
+    assert.equal((await t.call('/portal/api/owner/users')).status, 200)
+    assert.equal((await t.call('/portal/api/me')).body.perms.length, users.permDefs.length)
+
+    // Changing permissions takes effect at once; the shared password keeps its video access.
+    await post(t, '/portal/api/owner/users/viewer.one/perms', { perms: ['video.view', 'video.recordings'] })
+    await as('viewer.one')
+    assert.equal((await t.call('/portal/api/rec/status')).status, 200)
+    t.resetCookie(); await adminLogin(t)
+    assert.equal((await t.call('/portal/api/decoders')).status, 200)
+    assert.equal((await t.call('/portal/api/owner/encoders')).status, 403)
+    assert.ok(t.admin.auditList().some(e => e.action === 'account.user.perms' && e.detail.startsWith('viewer.one')))
+  } finally { await t.close() }
+})
+
+test('permissions: an account manager cannot lock themselves out, and legacy roles map to permissions', async () => {
+  const t = await setup()
+  try {
+    await adminLogin(t); await ownerLogin(t)
+    await post(t, '/portal/api/owner/users', { username: 'boss.two', password: 'boss-two-password', role: 'admin' })
+    await post(t, '/portal/api/owner/users', { username: 'plain.two', password: 'plain-two-password' })
+    const by = async n => (await t.call('/portal/api/owner/users')).body.users.find(u => u.username === n)
+    assert.equal((await by('boss.two')).access, 'admin')
+    assert.deepEqual((await by('plain.two')).perms, ['video.view', 'video.links', 'video.recordings', 'video.decoders', 'remote.use'])
+    t.resetCookie(); await signIn(t, 'boss.two', 'boss-two-password')
+    assert.equal((await post(t, '/portal/api/owner/users/boss.two/perms', { perms: ['video.view'] })).status, 400)
+    assert.equal((await post(t, '/portal/api/owner/users/boss.two/perms', { perms: 'everything' })).status, 400)
+    assert.equal((await post(t, '/portal/api/owner/users/plain.two/perms', { perms: ['video.view', 'admin.accounts'] })).status, 200)
+    assert.equal((await post(t, '/portal/api/owner/users/shared-login', { on: false })).status, 200)
+    assert.equal(t.admin.settings().sharedLogin, false)
+  } finally { await t.close() }
+})
+
+test('accounts move between portals with their passwords; a replaced portal sends people to the main one', async () => {
+  const old = await setup(), main = await setup()
+  try {
+    await adminLogin(old); await ownerLogin(old)
+    await post(old, '/portal/api/owner/users', { username: 'j.doe', password: 'jdoe-password-1', role: 'admin', name: 'J Doe', email: 'j@example.com' })
+    await post(old, '/portal/api/owner/users', { username: 'ops.dup', password: 'old-dup-password', perms: ['video.view'] })
+    await adminLogin(main); await ownerLogin(main)
+    await post(main, '/portal/api/owner/users', { username: 'ops.dup', password: 'main-dup-password', perms: ['video.view', 'video.links'] })
+
+    assert.equal((await post(main, '/portal/api/owner/users/import', { url: 'http://example.com', username: 'j.doe', password: 'x' })).status, 400, 'https only')
+    assert.equal((await post(main, '/portal/api/owner/users/import', { url: old.base, username: 'j.doe', password: 'wrong-password' })).status, 400)
+    const r = await post(main, '/portal/api/owner/users/import', { url: old.base, username: 'j.doe', password: 'jdoe-password-1' })
+    assert.equal(r.status, 200, JSON.stringify(r.body))
+    assert.deepEqual([r.body.added, r.body.skipped], [['j.doe'], ['ops.dup']])
+    const u = r.body.users.find(x => x.username === 'j.doe')
+    assert.deepEqual([u.access, u.name, u.email], ['admin', 'J Doe', 'j@example.com'])
+    assert.deepEqual(r.body.users.find(x => x.username === 'ops.dup').perms, ['video.view', 'video.links'], 'an account already here is left alone')
+    assert.ok(old.admin.auditList().some(e => e.action === 'account.export'))
+
+    main.resetCookie()
+    assert.equal((await signIn(main, 'j.doe', 'jdoe-password-1')).status, 200, 'the same password works on the main portal')
+    assert.equal((await signIn(main, 'ops.dup', 'old-dup-password')).status, 401)
+
+    // A plain account cannot export.
+    old.resetCookie(); await signIn(old, 'ops.dup', 'old-dup-password')
+    assert.equal((await old.call('/portal/api/owner/users/export')).status, 403)
+
+    // The old portal points at the main one.
+    old.resetCookie(); await adminLogin(old); await ownerLogin(old)
+    assert.equal((await post(old, '/portal/api/owner/settings', { settings: { movedTo: 'https://178.156.246.225' } })).status, 200)
+    const page = await old.call('/portal/')
+    assert.deepEqual([page.status, page.headers.get('location')], [302, 'https://178.156.246.225/portal/'])
+    assert.equal((await old.call('/portal/?stay')).status, 200)
+  } finally { await old.close(); await main.close() }
+})
