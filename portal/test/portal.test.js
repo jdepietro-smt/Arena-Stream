@@ -1429,10 +1429,10 @@ test('apps: a pairing code buys an app key once; the app checks passwords and pe
     await post(t, '/portal/api/owner/users', { username: 'no.hub', password: 'no-hub-password', perms: ['video.view'] })
     assert.equal((await post(t, '/portal/api/owner/apps', { name: '' })).status, 400)
     const c = await post(t, '/portal/api/owner/apps', { name: 'ArenaHub Hillsboro' })
-    assert.equal(c.status, 200); assert.match(c.body.code, /^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$/)
+    assert.equal(c.status, 200); assert.match(c.body.code, /^\d{4}-\d{4}-\d{4}$/)
     const app = (p2, body, key) => t.call('/portal/api/apps/' + p2, { method: 'POST', body, useCookie: false, headers: key ? { 'X-App-Key': key } : {} })
-    assert.equal((await app('pair', { code: 'abcd-efgh-jkmn' })).status, 403)
-    const pr = await app('pair', { code: c.body.code.toUpperCase() })
+    assert.equal((await app('pair', { code: '1234-5678-9012' })).status, 403)
+    const pr = await app('pair', { code: ' ' + c.body.code.replace(/-/g, ' ') + ' ' })
     assert.equal(pr.status, 200); assert.equal(pr.body.name, 'ArenaHub Hillsboro')
     assert.equal((await app('pair', { code: c.body.code })).status, 403, 'one use')
     const key = pr.body.key

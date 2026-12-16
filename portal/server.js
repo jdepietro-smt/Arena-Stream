@@ -893,8 +893,8 @@ function createPortal(cfg) {
       const b = await readJson(req) || {}
       const name = String(b.name || '').trim().slice(0, 60)
       if (!name) return send(res, 400, { error: 'give the app a name, for example ArenaHub Hillsboro' })
-      const raw = crypto.randomBytes(16).toString('base64').toLowerCase().replace(/[^abcdefghjkmnpqrstuvwxyz23456789]/g, '').slice(0, 12)
-      if (raw.length < 12) return send(res, 500, { error: 'try again' })
+      // Digits only: typed into a server console whose keyboard layout may not be ours (y and z swap on some), so no letters.
+      const raw = Array.from({ length: 12 }, () => crypto.randomInt(10)).join('')
       const codes = Object.fromEntries(Object.entries(admin.appCodes).filter(([, v]) => v.expires > Date.now()))
       codes[sha(raw)] = { name, expires: Date.now() + 3600e3 }
       admin.setAppCodes(codes)
