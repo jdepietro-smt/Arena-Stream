@@ -762,6 +762,7 @@ async function commsSection(box) {
         const r = await oapi('/comms/probe', 'POST', { url: url.value })
         if (!r.https) { certBox.append(el('div', { class: 'hint', style: 'color:var(--bad)' }, 'This address is plain http: the admin sign-in would cross the network unencrypted. Use https if you can.')); showConnect(); return }
         fp = r.fingerprint
+        if (r.trusted) { certBox.append(el('div', { class: 'hint', style: 'color:var(--ok)' }, 'This server has a publicly trusted certificate' + (r.validTo ? ' (renewed automatically; this one is valid until ' + r.validTo + ')' : '') + ', so there is nothing to confirm.')); showConnect(); return }
         const ok = el('input', { type: 'checkbox' })
         certBox.append(el('div', { class: 'hint' }, 'The server presented this certificate. Compare the fingerprint with the one on the Comms server (the .crt file, or in your browser at https://its-address/comms/admin). Only continue if they match.'),
           el('div', { style: 'font-family:monospace;font-size:12px;word-break:break-all;margin:6px 0' }, r.fingerprint), el('div', { class: 'hint' }, [r.subject, r.validTo && 'valid until ' + r.validTo].filter(Boolean).join('  ·  ')),

@@ -48,11 +48,18 @@ function probeCert(url) {
       const c = s.getPeerCertificate(true)
       s.end()
       if (!c || !c.raw) return reject(new Error('the server did not present a certificate'))
-      resolve({ https: true, fingerprint: c.fingerprint256, subject: (c.subject && (c.subject.CN || c.subject.O)) || '', validTo: c.valid_to, pem: pemOf(c.raw) })
+      resolve({ https: true, fingerprint: c.fingerprint256, subject: (c.subject && (c.subject.CN || c.subject.O)) || '', validTo: c.valid_to, pem: pemOf(c.raw), trusted: publiclyTrusted(s, u, c) })
     })
     s.on('timeout', () => { s.destroy(); reject(new Error('no answer from the Comms server')) })
     s.on('error', e => reject(new Error('could not reach the Comms server: ' + (e.code || e.message))))
   })
+}
+
+// A certificate any browser would accept for this address (signed by a public authority such as Let's Encrypt, in date,
+// and naming this host or IP). Such certificates are renewed often (Let's Encrypt IP certificates every few days), so
+// pinning one exact certificate would break at each renewal: these are checked the normal way instead.
+function publiclyTrusted(sock, u, cert) {
+  return !!sock.authorized && tls.checkServerIdentity(u.hostname.replace(/^\[|\]$/g, ''), cert) === undefined
 }
 
 class CommsError extends Error { constructor(message, status = 502) { super(message); this.status = status } }
@@ -67,7 +74,8 @@ function createComms(get) {
     return new Promise((resolve, reject) => {
       const s = tls.connect({ host: u.hostname, port: Number(u.port) || 443, rejectUnauthorized: false, servername: net.isIP(u.hostname) ? undefined : u.hostname, timeout: 10000 }, () => {
         const c = s.getPeerCertificate()
-        if (!fingerprint || !c || c.fingerprint256 !== fingerprint) { s.destroy(); return reject(new CommsError('the Comms server presented a different certificate than the one you confirmed')) }
+        // The confirmed certificate, or any publicly trusted one for this address (a renewed certificate is fine).
+        if (!c || !((fingerprint && c.fingerprint256 === fingerprint) || publiclyTrusted(s, u, c))) { s.destroy(); return reject(new CommsError('the Comms server presented a different certificate than the one you confirmed, and it is not one a browser would trust. Disconnect and connect again to confirm the new one.')) }
         s.setTimeout(0); resolve(s)
       })
       s.on('timeout', () => { s.destroy(); reject(new CommsError('could not reach the Comms server: timed out')) })

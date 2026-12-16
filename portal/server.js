@@ -778,7 +778,7 @@ function createPortal(cfg) {
     if (sub === 'comms/probe' && m === 'POST') return commsOf(res)(async () => {
       const b = await readJson(req)
       const r = await commsLib.probeCert(b && b.url)
-      return send(res, 200, { https: r.https, fingerprint: r.fingerprint || '', subject: r.subject || '', validTo: r.validTo || '' })
+      return send(res, 200, { https: r.https, fingerprint: r.fingerprint || '', subject: r.subject || '', validTo: r.validTo || '', trusted: !!r.trusted })
     })
     if (sub === 'comms/connect' && m === 'POST') return commsOf(res)(async () => {
       const b = await readJson(req) || {}
@@ -789,8 +789,9 @@ function createPortal(cfg) {
       let pem = '', fingerprint = ''
       if (u.protocol === 'https:') {
         const pr = await commsLib.probeCert(url)
-        if (!b.fingerprint || pr.fingerprint !== b.fingerprint) return send(res, 409, { error: 'the certificate is not the one you confirmed; check it again' })
-        pem = pr.pem; fingerprint = pr.fingerprint
+        // A publicly trusted certificate needs no confirming (and is renewed too often to pin); a self-signed one is pinned.
+        if (!pr.trusted && (!b.fingerprint || pr.fingerprint !== b.fingerprint)) return send(res, 409, { error: 'the certificate is not the one you confirmed; check it again' })
+        if (!pr.trusted) { pem = pr.pem; fingerprint = pr.fingerprint }
       }
       await commsLib.createComms(() => null).test({ url, user, pass: password, fingerprint })
       admin.setComms({ url, user, pass: commsLib.seal(cfg.secret, password), pem, fingerprint })
@@ -834,7 +835,10 @@ function createPortal(cfg) {
       if (had) await comms.call('PUT', 'users/' + encodeURIComponent(had.id), { password, admin: true, disabled: false })
       else await comms.call('POST', 'users', { username, name: 'Standby ' + os.hostname().slice(0, 20), title: 'Backup server', password, admin: true })
       const file = path.join(ctlDir, 'standby.json')
-      fs.writeFileSync(file, JSON.stringify({ url: c.url, user: username, password, pem: c.pem || '' }), { mode: 0o600 })
+      // A main server with a publicly trusted certificate is checked the normal way; only a self-signed one is pinned.
+      let pem = c.pem || ''
+      if (pem) { try { if ((await commsLib.probeCert(c.url)).trusted) pem = '' } catch { /* keep the pin */ } }
+      fs.writeFileSync(file, JSON.stringify({ url: c.url, user: username, password, pem }), { mode: 0o600 })
       fs.writeFileSync(path.join(ctlDir, 'request'), 'comms-standby\n')
       admin.audit('owner', 'comms.standby.on', c.url + ' as ' + username, ip)
       return send(res, 200, { ok: true, user: username })
