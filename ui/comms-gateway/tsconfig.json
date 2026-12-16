@@ -10,7 +10,8 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "baseUrl": ".",
-    "paths": { "@engine": ["../comms-app/src/lib/comms.ts"] }
+    // The engine lives in comms-app, which has its own node_modules; its imports must resolve to THIS project's copy (a clean checkout has no comms-app/node_modules).
+    "paths": { "@engine": ["../comms-app/src/lib/comms.ts"], "livekit-client": ["./node_modules/livekit-client"] }
   },
   "include": ["src", "../comms-app/src/lib", "../comms-app/src/vite-env.d.ts", "electron/rtp-codec.ts"]
 }

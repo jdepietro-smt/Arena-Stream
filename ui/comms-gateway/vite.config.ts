@@ -6,6 +6,6 @@ import * as path from 'path'
 export default defineConfig({
   plugins: [react()],
   base: './',
-  resolve: { alias: { '@engine': path.resolve(__dirname, '../comms-app/src/lib/comms.ts') } },
+  resolve: { alias: { '@engine': path.resolve(__dirname, '../comms-app/src/lib/comms.ts'), 'livekit-client': path.resolve(__dirname, 'node_modules/livekit-client') } },
   server: { fs: { allow: ['..'] } },
 })

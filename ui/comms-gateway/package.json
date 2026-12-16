@@ -1,7 +1,7 @@
 {
   "name": "arena-comms-gateway",
   "version": "0.1.0",
-  "description": "SMT Arena Comms Gateway \u00e2\u20ac\u201d bridges broadcast comms ports (audio interface / AES67 RTP) to Arena Comms channels",
+  "description": "SMT Arena Comms Gateway â€” bridges broadcast comms ports (audio interface / AES67 RTP) to Arena Comms channels",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite --port 5176",
@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "audify": "^1.10.1",
+    "livekit-client": "^2.26.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
