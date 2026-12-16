@@ -1,6 +1,6 @@
 {
   "name": "arena-comms-gateway",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "SMT Arena Comms Gateway â€” bridges broadcast comms ports (audio interface / AES67 RTP) to Arena Comms channels",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -31,6 +31,7 @@
   "build": {
     "appId": "com.smt.arenacommsgateway",
     "productName": "Arena Comms Gateway",
+    "afterPack": "build/adhoc-sign.js",
     "directories": {
       "output": "release",
       "buildResources": "build"
