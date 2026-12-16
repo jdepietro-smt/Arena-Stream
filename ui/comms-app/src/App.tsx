@@ -369,7 +369,6 @@ function Intercom({ engine, name, prefs, patch, devices, onAudio, onAdmin, onLea
         <div className="lcd header-lcd">
           <div className="hl-left">
             <div className="hl-name">{name}</div>
-            <div className="hl-sub">{engine.myTitle || '—'}</div>
           </div>
           <div className="hl-mid">
             <span className={`hl-state ${engine.status}`}>{engine.status === 'connected' ? 'ON LINE' : engine.status.toUpperCase()}</span>
