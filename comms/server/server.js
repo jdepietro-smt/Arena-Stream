@@ -91,13 +91,15 @@ export function createServer(
   const peers = new Map()
 
   // Music channels are separate SFU tracks, so the mesh cannot carry them: hide them there.
+  // The groups that may use a channel at all (talk, listen or music), shown in small text under its name on the key.
+  const groupNamesFor = id => dir.groups.filter(g => { const x = g.grants?.[id]; return x && (x.talk || x.listen || x.music) }).map(g => g.name)
   const visibleChannels = (perms, gateway = false) => dir.channels
     .filter(c => perms[c.id] && (sfu || !c.music))
     // The stream URL stays on the server (it may carry credentials); clients only learn that one exists.
     // The Comms apps show the channel's app name (its label) where the admin set one; the admin's name rides along as
     // adminName. The gateway keeps the full channel name, which is what the broadcast comms side knows it by.
     .map(({ source, label, ...c }) => ({
-      ...c, ...(label && !gateway ? { name: label, adminName: c.name } : {}), ...(source ? { stream: true } : {}), canTalk: perms[c.id].talk, canListen: perms[c.id].listen,
+      ...c, ...(label && !gateway ? { name: label, adminName: c.name } : {}), groups: groupNamesFor(c.id), ...(source ? { stream: true } : {}), canTalk: perms[c.id].talk, canListen: perms[c.id].listen,
       canMusic: !!sfu && mayStartMusic(perms, c.id),
     }))
   // Stage-announce channels cannot be switched off by the people allowed to hear them.

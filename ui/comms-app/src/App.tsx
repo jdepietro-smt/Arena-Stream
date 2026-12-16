@@ -520,6 +520,7 @@ function ChannelKey({ ch, index, engine, name, prefs, patch, devices }: {
           {ch.ifb && <span className="lg-tag" title="Interrupt foldback: ducks the program feed for listeners">IFB</span>}
           {ch.announce && <span className="lg-tag" title="Stage announce: everyone hears it, it cannot be muted, and it ducks everything else">ANNOUNCE</span>}
         </div>
+        {!!ch.groups?.length && <div className="lg-grp" title={`Groups on this channel: ${ch.groups.join(', ')}`}>{ch.groups.join(' · ')}</div>}
         <div className="lg-sub">
           {calling
             ? <span className="blink" title="Click to answer" style={{ cursor: 'pointer' }} onClick={() => engine.ackCall(ch.id)}>CALL ▸ {(caller || 'SOMEONE').toUpperCase()}</span>
@@ -659,6 +660,7 @@ function MusicKey({ ch, engine }: { ch: Channel; engine: CommsEngine }) {
           <span className="lg-num">♪</span>
           <span className="lg-name">{ch.name}</span>
         </div>
+        {!!ch.groups?.length && <div className="lg-grp" title={`Groups on this channel: ${ch.groups.join(', ')}`}>{ch.groups.join(' · ')}</div>}
       </div>
       <div className="pgm-mid">
         <Fader label="LEVEL" value={engine.channelLevel(ch.id)} min={0} max={1}

@@ -35,6 +35,7 @@ test('the apps see a channel by its app name, with the admin name alongside', as
     assert.equal(t.name, 'TAL')
     assert.ok(t.adminName && t.adminName !== 'TAL')
     assert.equal(t.label, undefined)
+    assert.ok(t.groups.length > 0 && t.groups.every(g => typeof g === 'string'), 'each channel lists the groups that use it')
     a.ws.close()
   } finally { await srv.close() }
 })

@@ -77,6 +77,8 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 @keyframes callflash { 50% { background-color: #2a1d05; } }
 .lg-top { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13.5px; letter-spacing: .07em; text-transform: uppercase; white-space: nowrap; }
 .lg-name { overflow: hidden; text-overflow: ellipsis; }
+.lg-grp { max-width: 100%; min-width: 0; align-self: stretch; text-align: inherit; font-size: 9.5px; letter-spacing: .06em; text-transform: uppercase; opacity: .6; margin-top: -2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app[data-density=comfortable] .lg-grp { font-size: 10.5px; }
 .lg-num { font-size: 10px; padding: 0 4px; border: 1px solid rgba(var(--lcd-rgb), .45); border-radius: 2px; opacity: .8; }
 .lg-tag { margin-left: auto; font-size: 9px; padding: 0 4px; border: 1px solid currentColor; border-radius: 2px; letter-spacing: .08em; }
 .lg-tag.live { color: #7cff7c; } .lg-tag.error { color: #ff6b5c; } .lg-tag.connecting { color: var(--lcd); }
