@@ -144,40 +144,7 @@ fi
 
 step "nginx"
 install -d /etc/nginx/snippets
-cat > /etc/nginx/snippets/arena-portal.conf <<'NGINX'
-# Managed by portal/deploy/install.sh
-location = /portal { return 301 /portal/; }
-# Uploading a new app version (a 100 MB installer): only this route gets the big body and the long timeout.
-location = /portal/api/owner/updates/upload {
-    proxy_pass http://127.0.0.1:8910;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $remote_addr;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    client_max_body_size 520m;
-    client_body_timeout 900s;
-    proxy_request_buffering off;
-    proxy_read_timeout 900s;
-    proxy_send_timeout 900s;
-}
-location /portal/ {
-    proxy_pass http://127.0.0.1:8910;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $remote_addr;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_read_timeout 30s;
-}
-location /w/ {
-    proxy_pass http://127.0.0.1:8910;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $remote_addr;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    client_max_body_size 64k;
-    proxy_read_timeout 30s;
-}
-NGINX
+install -m 644 "$SRC/deploy/nginx-portal.conf" /etc/nginx/snippets/arena-portal.conf
 
 # Backups go to /var/backups/arena-portal, NOT beside the site files: nginx reads every file in sites-enabled and
 # conf.d, so a backup there is loaded as a second copy of the site (and an earlier version of this script even
