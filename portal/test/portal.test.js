@@ -10,6 +10,8 @@ const { createPortal } = require('../server')
 const { createThumbs } = require('../lib/thumbs')
 const auth = require('../lib/auth')
 
+const { createAgent } = require('../../agent/server')
+const VIA_AGENT = process.env.PORTAL_TEST_VIA_AGENT === '1'
 const listen = srv => new Promise(r => srv.listen(0, '127.0.0.1', () => r(srv.address().port)))
 
 async function setup(opts = {}) {
@@ -98,12 +100,28 @@ async function setup(opts = {}) {
     if (cmd === 'df') return cb(null, 'Filesystem 1-blocks Used Available Capacity Mounted\n/dev/sda1 1000 400 600 40% ' + args[2] + '\n')
     cb(new Error('unexpected'))
   }
-  const ctlDir = path.join(dataDir, 'ctl')
+  let ctlDir = path.join(dataDir, 'ctl')
+  // PORTAL_TEST_VIA_AGENT=1 runs every test with the portal on "its own server": the machine-level work (systemctl, df,
+  // thumbnails, root helper requests, the media server's services) goes through a real Arena agent in front of the fakes.
+  let agentSrv = null, conf = {
+    directoryUrl: `http://127.0.0.1:${dp}`, mediamtxApi: `http://127.0.0.1:${mp}`, mediamtxWebrtc: `http://127.0.0.1:${wp}`, recorderUrl: `http://127.0.0.1:${rp || 1}`,
+  }
+  if (VIA_AGENT) {
+    const agentData = path.join(dataDir, 'agent')
+    const key = 'test-agent-key-0123456789abcdef'
+    agentSrv = createAgent({ port: 0, key, dataDir: agentData, updatesDir: path.join(agentData, 'updates'), ffmpeg: 'ffmpeg-test', relaySrt: '127.0.0.1:8895', relayLatencyMs: 150, thumbEverySec: 3,
+      upstreams: { ...conf, mtx: conf.mediamtxApi, whep: conf.mediamtxWebrtc, directory: conf.directoryUrl, recorder: conf.recorderUrl, comms: 'http://127.0.0.1:1' } }, { execFile: fakeExec, spawn: fakeSpawn }).server
+    const ap = await listen(agentSrv)
+    const a = `http://127.0.0.1:${ap}`
+    ctlDir = path.join(agentData, 'ctl')
+    conf = { agentUrl: a, agentKey: key, directoryUrl: a + '/agent/up/directory', mediamtxApi: a + '/agent/up/mtx', mediamtxWebrtc: a + '/agent/up/whep', recorderUrl: a + '/agent/up/recorder', localComms: a + '/agent/up/comms', agentUpdatesDir: path.join(agentData, 'updates') }
+  }
   const { server, store, pathName, thumbs, admin, monitor, schedules, scheduleTick } = createPortal({
     ownerInit: 'ownerpass1234', execFile: fakeExec, ctlDir,
     spawn: fakeSpawn, ffmpeg: 'ffmpeg-test', thumbDir: path.join(dataDir, 'thumbs'),
-    port: 0, adminPassword: 'adminpw', secret: 'a'.repeat(32), directoryUrl: `http://127.0.0.1:${dp}`, directoryKey: 'k',
-    mediamtxApi: `http://127.0.0.1:${mp}`, mediamtxWebrtc: `http://127.0.0.1:${wp}`, relaySrt: '127.0.0.1:8895', relayLatencyMs: 150, dataDir, updatesDir: path.join(dataDir, 'updates'), recorderUrl: `http://127.0.0.1:${rp || 1}`, recorderToken: opts.recorder ? 'rtok' : '',
+    port: 0, adminPassword: 'adminpw', secret: 'a'.repeat(32), directoryKey: 'k',
+    relaySrt: '127.0.0.1:8895', relayLatencyMs: 150, dataDir, updatesDir: path.join(dataDir, 'updates'), recorderToken: opts.recorder ? 'rtok' : '',
+    ...conf,
     ...(opts.portal || {}),
   })
   const port = await listen(server)
@@ -123,8 +141,8 @@ async function setup(opts = {}) {
     const ct = r.headers.get('content-type') || ''
     return { status: r.status, headers: r.headers, body: ct.includes('json') ? await r.json() : await r.text() }
   }
-  const close = async () => { store.flush(); for (const s of [server, dirSrv, mtxSrv, whepSrv, ...(opts.recorder ? [recSrv] : [])]) s.close() }
-  return { call, calls, recCalls, close, thumbs, admin, monitor, schedules, scheduleTick, setHosts: h => { hostsList = h }, ctlDir, secret: 'a'.repeat(32), setEncoders: e => { encoders = e }, pathName, store, resetCookie: () => { jar = {} }, jar: () => jar, base, dataDir }
+  const close = async () => { store.flush(); for (const s of [server, dirSrv, mtxSrv, whepSrv, ...(opts.recorder ? [recSrv] : []), ...(agentSrv ? [agentSrv] : [])]) s.close() }
+  return { call, calls, recCalls, close, thumbs, admin, monitor, schedules, scheduleTick, setHosts: h => { hostsList = h }, ctlDir, captestDir: path.join(path.dirname(ctlDir), 'captest'), agentUpdatesDir: conf.agentUpdatesDir, secret: 'a'.repeat(32), setEncoders: e => { encoders = e }, pathName, store, resetCookie: () => { jar = {} }, jar: () => jar, base, dataDir }
 }
 
 test('admin api needs a login; wrong password is refused', async () => {
@@ -761,7 +779,7 @@ test('capacity test: shows what the runner writes, and only counts a fresh statu
   const t = await setup()
   try {
     await adminLogin(t); await ownerLogin(t)
-    const dir = path.join(t.dataDir, 'captest'); fs.mkdirSync(dir, { recursive: true })
+    const dir = t.captestDir; fs.mkdirSync(dir, { recursive: true })   // the runner writes on the media server
     assert.deepEqual((await t.call('/portal/api/owner/captest')).body, { running: false, stalled: false, starting: false, status: null, history: [] })
 
     fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({ phase: 'ramping', step: 4, steps: [], now: { streams: 4, cpu: 20 }, cfg: {} }))
@@ -1245,4 +1263,46 @@ test('the portal monitor sees the recorder: a stream it is meant to record shows
     await t.monitor.tick()
     assert.equal((await t.call('/portal/api/owner/monitor')).body.running, true)             // collection works with a recorder attached
   } finally { await t.close() }
+})
+
+test('media server pairing: the installer code buys the agent key once, and the portal then works through the agent', async () => {
+  let restarts = 0
+  const t = await setup({ portal: { restart: () => { restarts++ } } })
+  const agentData = fs.mkdtempSync(path.join(os.tmpdir(), 'pair-agent-'))
+  const key = 'pairing-test-key-0123456789abcdef'
+  const sysCalls = []
+  const fakeExec = (cmd, args, o, cb) => { sysCalls.push(cmd); if (cmd === 'systemctl') return cb(null, 'LoadState=loaded\nActiveState=active\nSubState=running\n'); cb(null, '') }
+  const ag = createAgent({ key, linkKey: 'k', recToken: '', dataDir: agentData, updatesDir: path.join(agentData, 'updates'), upstreams: { directory: 'http://127.0.0.1:1' } }, { execFile: fakeExec, thumbs: { want() {}, read: () => null, active: () => 0, stopAll() {} } }).server
+  const ap = await listen(ag)
+  const crypto = require('node:crypto')
+  fs.writeFileSync(path.join(agentData, 'pair.json'), JSON.stringify({ hash: crypto.createHash('sha256').update('abcdefghjkmn').digest('hex'), expires: Date.now() + 60000 }))
+  try {
+    await adminLogin(t); await ownerLogin(t)
+    if (VIA_AGENT) { assert.equal((await t.call('/portal/api/owner/mediaserver')).body.mode, 'agent'); return }
+    assert.deepEqual((await t.call('/portal/api/owner/mediaserver')).body, { mode: 'local', url: '', host: '', fromEnv: false })
+    assert.equal((await post(t, '/portal/api/owner/mediaserver/pair', { url: 'http://example.com', code: 'x' })).status, 400, 'https only (except this machine)')
+    assert.equal((await post(t, '/portal/api/owner/mediaserver/pair', { url: `http://127.0.0.1:${ap}`, code: 'wrong-code' })).status, 400)
+    const ok = await post(t, '/portal/api/owner/mediaserver/pair', { url: `http://127.0.0.1:${ap}/ignored/path`, code: 'ABCD-EFGH-JKMN' })
+    assert.equal(ok.status, 200); assert.equal(restarts, 1)
+    const stored = t.admin.agent
+    assert.equal(stored.url, `http://127.0.0.1:${ap}`)
+    assert.ok(!JSON.stringify(stored).includes(key), 'the key is kept sealed')
+    assert.ok(t.admin.auditList().some(e => e.action === 'mediaserver.pair'))
+    assert.ok(!fs.existsSync(path.join(agentData, 'pair.json')), 'the code is used up')
+
+    // The portal as it starts again: everything machine-level now goes to the agent.
+    t.admin.flush?.()
+    const p2 = createPortal({ adminPassword: 'adminpw', secret: 'a'.repeat(32), dataDir: t.dataDir, updatesDir: path.join(t.dataDir, 'updates'), directoryUrl: 'http://127.0.0.1:1', mediamtxApi: 'http://127.0.0.1:1', mediamtxWebrtc: 'http://127.0.0.1:1', recorderUrl: 'http://127.0.0.1:1', thumbDir: path.join(t.dataDir, 'thumbs2'), execFile: () => { throw new Error('must not run locally') } })
+    const pp = await listen(p2.server)
+    try {
+      const jar = Object.entries(t.jar()).map(([k, v]) => k + '=' + v).join('; ')
+      const ms = await (await fetch(`http://127.0.0.1:${pp}/portal/api/owner/mediaserver`, { headers: { Cookie: jar } })).json()
+      assert.equal(ms.mode, 'agent'); assert.equal(ms.url, `http://127.0.0.1:${ap}`); assert.ok(ms.host)
+      const h = await (await fetch(`http://127.0.0.1:${pp}/portal/api/owner/health`, { headers: { Cookie: jar } })).json()
+      assert.ok(h.services.find(x => x.name === 'mediamtx').active, 'service states came from the media server')
+      assert.ok(sysCalls.includes('systemctl'))
+      assert.equal((await fetch(`http://127.0.0.1:${pp}/portal/api/owner/mediaserver/unpair`, { method: 'POST', headers: { Cookie: jar } })).status, 200)
+      assert.equal(p2.admin.agent, null)
+    } finally { p2.server.close() }
+  } finally { await t.close(); ag.close() }
 })

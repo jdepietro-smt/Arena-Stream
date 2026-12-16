@@ -10,6 +10,7 @@
 // the browser WebRTC (WHEP) through this server, so a link can be revoked or expire at any moment and
 // the media path name is never exposed.
 const http = require('node:http')
+const https = require('node:https')
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
@@ -20,6 +21,7 @@ const { openStore } = require('./lib/store')
 const { openAdmin, SETTINGS, USERNAME, ROLES, cleanProfile } = require('./lib/admin')
 const commsLib = require('./lib/comms')
 const { createThumbs } = require('./lib/thumbs')
+const { createLocalHost, createRemoteHost } = require('./lib/host')
 const captest = require('./lib/captest-core')
 const { openMonitor, webhookBody } = require('./lib/monitor')
 const sched = require('./lib/schedule')
@@ -34,14 +36,19 @@ const SERVICES = [
 const OWNER_SEC = 15 * 60
 
 function loadConfig(env = process.env) {
+  // A portal on its own server reaches the media server through that server's Arena agent (agent/): its services are
+  // then at https://<media server>/agent/up/<service>, unless an address below is set explicitly.
+  const agentUrl = (env.PORTAL_AGENT_URL || '').replace(/\/$/, '')
+  const viaAgent = (name, own, local) => (own || (agentUrl ? `${agentUrl}/agent/up/${name}` : local)).replace(/\/$/, '')
   return {
+    agentUrl, agentKey: env.PORTAL_AGENT_KEY || '',
     port: parseInt(env.PORTAL_PORT || '8910', 10),
     adminPassword: env.PORTAL_ADMIN_PASSWORD || '',
     secret: env.PORTAL_SECRET || '',
-    directoryUrl: (env.DIRECTORY_URL || 'http://127.0.0.1:8002').replace(/\/$/, ''),
+    directoryUrl: viaAgent('directory', env.DIRECTORY_URL, 'http://127.0.0.1:8002'),
     directoryKey: env.LINK_KEY || '',
-    mediamtxApi: (env.MEDIAMTX_API || 'http://127.0.0.1:9997').replace(/\/$/, ''),
-    mediamtxWebrtc: (env.MEDIAMTX_WEBRTC || 'http://127.0.0.1:8889').replace(/\/$/, ''),
+    mediamtxApi: viaAgent('mtx', env.MEDIAMTX_API, 'http://127.0.0.1:9997'),
+    mediamtxWebrtc: viaAgent('whep', env.MEDIAMTX_WEBRTC, 'http://127.0.0.1:8889'),
     relaySrt: env.RELAY_SRT || '127.0.0.1:8895',
     ffmpeg: env.PORTAL_FFMPEG || 'ffmpeg',
     thumbDir: env.PORTAL_THUMB_DIR || '/tmp/arena-portal-thumbs',
@@ -49,12 +56,12 @@ function loadConfig(env = process.env) {
     dataDir: env.PORTAL_DATA_DIR || '/var/lib/arena-portal',
     publicBase: (env.PORTAL_PUBLIC_BASE || '').replace(/\/$/, ''),   // what share links start with, e.g. http://5.78.236.254
     ownerInit: env.PORTAL_OWNER_PASSWORD_INIT || '',                // first owner password; stored hashed, then removed from the env file
-    recorderUrl: (env.REC_URL || 'http://127.0.0.1:8920').replace(/\/$/, ''),   // the recorder service (recorder/), localhost only
+    recorderUrl: viaAgent('recorder', env.REC_URL, 'http://127.0.0.1:8920'),   // the recorder service (recorder/), localhost only
     recorderToken: env.REC_TOKEN || '',                                           // set by the recorder installer; empty = recording is not installed
     updatesDir: env.PORTAL_UPDATES_DIR || '/var/lib/arena-updates',   // app releases; the Link directory serves them to the apps
     scheduleEverySec: parseInt(env.PORTAL_SCHEDULE_SEC || '10', 10),   // how often schedules are checked (0 = off)
     monitorEverySec: parseInt(env.PORTAL_MONITOR_SEC || '5', 10),   // how often the system is checked for alerts (0 = off)
-    localComms: (env.PORTAL_LOCAL_COMMS || 'http://127.0.0.1:8900').replace(/\/$/, ''), // this machine's own Comms server, if any
+    localComms: viaAgent('comms', env.PORTAL_LOCAL_COMMS, 'http://127.0.0.1:8900'), // the media server's own Comms server, if any
     ctlDir: env.PORTAL_CTL_DIR || '',                               // where restart requests are left for the root helper
   }
 }
@@ -70,6 +77,18 @@ function createPortal(cfg) {
   if (!cfg.secret || cfg.secret.length < 16) throw new Error('PORTAL_SECRET must be at least 16 characters')
   const store = openStore(cfg.dataDir)
   const admin = openAdmin(cfg.dataDir)
+  // A media server paired from the Admin page (see /mediaserver/pair) when the env file names none: its agent, and the
+  // directory and recorder keys it handed over, replace the local addresses.
+  const agentFromEnv = !!cfg.agentUrl
+  if (!cfg.agentUrl && admin.agent) {
+    const a = admin.agent, open = v => (v ? commsLib.unseal(cfg.secret, v) || '' : '')
+    const key = open(a.key)
+    if (key) {
+      const via = n => `${a.url}/agent/up/${n}`
+      cfg = { ...cfg, agentUrl: a.url, agentKey: key, directoryKey: open(a.linkKey) || cfg.directoryKey, recorderToken: open(a.recToken),
+        directoryUrl: via('directory'), mediamtxApi: via('mtx'), mediamtxWebrtc: via('whep'), recorderUrl: via('recorder'), localComms: via('comms') }
+    }
+  }
   const S = () => admin.settings()
   const relayLatency = () => S().relayLatencyMs || cfg.relayLatencyMs
   const publicBase = () => S().publicBase || cfg.publicBase
@@ -78,12 +97,19 @@ function createPortal(cfg) {
   const isSelf = cfg.isSelf || ((url, req) => {
     let h = ''
     try { h = new URL(url).hostname.replace(/^\[|\]$/g, '') } catch { return false }
-    const mine = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '')
+    // "This machine" is the media server: the agent's server when the portal has one, else the portal's own.
+    let mine = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '')
+    if (cfg.agentUrl) { try { mine = new URL(cfg.agentUrl).hostname.replace(/^\[|\]$/g, '') } catch { /* keep */ } }
     return h === mine || h === 'localhost' || h === '::1' || h.startsWith('127.')
   })
   const run = cfg.execFile || execFile
+  // Machine-level work (service status, restarts, thumbnails, the capacity test): here, or on the media server through its agent.
+  const remote = cfg.agentUrl ? createRemoteHost({ url: cfg.agentUrl, key: cfg.agentKey, fetchImpl: cfg.fetchImpl }) : null
+  // A call to one of the media server's services: through the agent (with its key) when there is one.
+  const upFetch = (url, opts = {}) => (remote ? fetch(url, { ...opts, headers: remote.authHeaders(url, opts.headers || {}) }) : fetch(url, opts))
   if (!admin.ownerPwHash && cfg.ownerInit) { admin.ownerPwHash = auth.hashPassword(cfg.ownerInit); admin.audit('system', 'owner.init', 'owner password set from the installer') }
   const thumbs = createThumbs({ ffmpeg: cfg.ffmpeg, dir: cfg.thumbDir, relaySrt: cfg.relaySrt, latencyMs: relayLatency, everySec: () => S().thumbEverySec, spawn: cfg.spawn, log: m => console.log(m) })
+  const host = remote || createLocalHost({ ctlDir, captestDir: path.join(cfg.dataDir, 'captest'), run, thumbs })
   const DUMMY_HASH = auth.hashPassword('not-a-real-account-' + crypto.randomBytes(8).toString('hex'))
   const loginOk = auth.throttle(8, 60000)
   const ownerLoginOk = auth.throttle(5, 60000)
@@ -141,7 +167,7 @@ function createPortal(cfg) {
 
   // ── directory + mediamtx ───────────────────────────────────────────────────
   async function dir(pathname, body) {
-    const r = await fetch(cfg.directoryUrl + pathname, {
+    const r = await upFetch(cfg.directoryUrl + pathname, {
       method: body ? 'POST' : 'GET',
       headers: { 'X-Arena-Key': cfg.directoryKey, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
@@ -159,7 +185,7 @@ function createPortal(cfg) {
   const findEncoder = async name => (await encoders()).find(e => e.name === name && e.relay && e.relay.name) || null
   const browserOk = e => !/hevc|h265|265/i.test(e.codec || '')
 
-  const mtx = (p, opts = {}) => fetch(cfg.mediamtxApi + p, { signal: AbortSignal.timeout(3000), ...opts })
+  const mtx = (p, opts = {}) => upFetch(cfg.mediamtxApi + p, { signal: AbortSignal.timeout(3000), ...opts })
   // The mediamtx path for a relay stream: unguessable, so nobody can play it around the portal.
   const pathName = relayName => {
     const tag = crypto.createHmac('sha256', cfg.secret).update('path:' + relayName).digest('hex').slice(0, 10)
@@ -295,8 +321,7 @@ function createPortal(cfg) {
     if ((tm = p.match(/^\/portal\/api\/thumb\/([^/]+)$/)) && m === 'GET') {
       const e = (await encoders()).find(x => x.id === decodeURIComponent(tm[1]))
       if (!e || !e.relay || !e.relay.name || !browserOk(e) || !S().thumbnailsEnabled) { res.writeHead(204); return res.end() }
-      thumbs.want(e.relay.name)
-      const img = thumbs.read(e.relay.name)
+      const img = await host.thumb(e.relay.name)
       if (!img) { res.writeHead(204); return res.end() }
       res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'Content-Length': img.length })
       return res.end(img)
@@ -318,7 +343,7 @@ function createPortal(cfg) {
       if (!e || !e.relay) { res.writeHead(204); return res.end() }
       const body = m === 'PATCH' ? await readBody(req, 65536) : undefined
       try {
-        await fetch(`${cfg.mediamtxWebrtc}/${pathName(e.relay.name)}/whep/${encodeURIComponent(sid)}`, { method: m, headers: m === 'PATCH' ? { 'Content-Type': req.headers['content-type'] || 'application/trickle-ice-sdpfrag' } : {}, body, signal: AbortSignal.timeout(5000) })
+        await upFetch(`${cfg.mediamtxWebrtc}/${pathName(e.relay.name)}/whep/${encodeURIComponent(sid)}`, { method: m, headers: m === 'PATCH' ? { 'Content-Type': req.headers['content-type'] || 'application/trickle-ice-sdpfrag' } : {}, body, signal: AbortSignal.timeout(5000) })
       } catch { /* the session ends by itself when the browser goes away */ }
       res.writeHead(204); return res.end()
     }
@@ -439,24 +464,15 @@ function createPortal(cfg) {
 
   // ── owner section ──────────────────────────────────────────────────────────
   // Needs the normal admin login plus the owner password, re-asked after 15 idle minutes.
-  const exec = (cmd, args) => new Promise(resolve => {
-    try { run(cmd, args, { timeout: 3000 }, (err, stdout) => resolve(err ? '' : String(stdout))) } catch { resolve('') }
-  })
-  const parseShow = text => { const o = {}; for (const l of text.split('\n')) { const i = l.indexOf('='); if (i > 0) o[l.slice(0, i)] = l.slice(i + 1) } return o }
 
   async function health() {
-    const services = await Promise.all(SERVICES.map(async ([name, label]) => {
-      const o = parseShow(await exec('systemctl', ['show', name + '.service', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'SubState', '-p', 'ActiveEnterTimestamp', '--no-pager']))
-      const installed = o.LoadState && o.LoadState !== 'not-found'
-      return { name, label, installed: !!installed, state: installed ? `${o.ActiveState}${o.SubState && o.SubState !== o.ActiveState ? ' (' + o.SubState + ')' : ''}` : 'not installed', active: o.ActiveState === 'active', since: o.ActiveEnterTimestamp || '' }
-    }))
-    const df = async mount => {
-      const l = (await exec('df', ['-P', '-B1', mount])).trim().split('\n')[1]
-      if (!l) return null
-      const f = l.split(/\s+/)
-      return { mount, total: Number(f[1]), used: Number(f[2]), free: Number(f[3]) }
+    let sys
+    try { sys = await host.system(SERVICES.map(s => s[0]), ['/', '/var/recordings']) } catch (e) {
+      sys = { services: [], disks: [], system: null, error: e.message }
     }
-    const disks = (await Promise.all([df('/'), df('/var/recordings')])).filter(Boolean)
+    const byName = new Map((sys.services || []).map(s => [s.name, s]))
+    const services = SERVICES.map(([name, label]) => ({ name, label, ...(byName.get(name) || { installed: false, state: sys.error ? 'unknown (media server agent not answering)' : 'not installed', active: false, since: '' }) }))
+    const disks = sys.disks || []
     const [list, readers] = await Promise.all([encoders(), readerCounts()])
     let mediamtx = false
     try { mediamtx = (await mtx('/v3/paths/list?itemsPerPage=1')).ok } catch { /* down */ }
@@ -464,18 +480,20 @@ function createPortal(cfg) {
     try { await dir('/v1/encoders'); directory = true } catch { /* down */ }
     return {
       services, disks,
-      system: { load: os.loadavg(), cpus: os.cpus().length, memTotal: os.totalmem(), memFree: os.freemem(), uptimeSec: Math.round(os.uptime()) },
+      system: sys.system || { load: [0, 0, 0], cpus: 0, memTotal: 0, memFree: 0, uptimeSec: 0 },
+      ...(remote ? { mediaServer: cfg.agentUrl, agentError: sys.error || '' } : {}),
       app: { directory, mediamtx, encoders: list.length, webViewers: Object.entries(readers).filter(([k]) => k.startsWith('portal_')).reduce((a, [, n]) => a + n, 0),
-             thumbWorkers: thumbs.active(), previews: livePreviews() },
+             thumbWorkers: sys.thumbWorkers || 0, previews: livePreviews() },
     }
   }
 
+  const recHeaders = (u, h) => (remote ? remote.authHeaders(u.href, h) : h)
   // ── The recorder service (localhost HTTP) ──────────────────────────────────────────────────────────────
   const recCall = (method, urlPath, body) => new Promise((resolve, reject) => {
     const u = new URL(cfg.recorderUrl + urlPath)
     const data = body === undefined ? null : Buffer.from(JSON.stringify(body))
-    const r = http.request({ method, hostname: u.hostname, port: u.port, path: u.pathname + u.search, agent: false, timeout: 20 * 60 * 1000,
-      headers: { 'X-Rec-Token': cfg.recorderToken, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) } }, resp => {
+    const r = (u.protocol === 'https:' ? https : http).request({ method, hostname: u.hostname, port: u.port, path: u.pathname + u.search, agent: false, timeout: 20 * 60 * 1000,
+      headers: recHeaders(u, { 'X-Rec-Token': cfg.recorderToken, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) }) }, resp => {
       let t = ''
       resp.setEncoding('utf8'); resp.on('data', c => { t += c }); resp.on('end', () => { try { resolve({ status: resp.statusCode, body: JSON.parse(t || '{}') }) } catch { reject(new Error('bad answer')) } })
     })
@@ -486,7 +504,7 @@ function createPortal(cfg) {
   // Passes a clip (video) through with its range headers, so the browser can seek and download.
   const recStream = (req, res, urlPath) => new Promise(resolve => {
     const u = new URL(cfg.recorderUrl + urlPath)
-    const r = http.request({ method: 'GET', hostname: u.hostname, port: u.port, path: u.pathname + u.search, agent: false, headers: { 'X-Rec-Token': cfg.recorderToken, ...(req.headers.range ? { Range: req.headers.range } : {}) } }, resp => {
+    const r = (u.protocol === 'https:' ? https : http).request({ method: 'GET', hostname: u.hostname, port: u.port, path: u.pathname + u.search, agent: false, headers: recHeaders(u, { 'X-Rec-Token': cfg.recorderToken, ...(req.headers.range ? { Range: req.headers.range } : {}) }) }, resp => {
       const h = {}
       for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition', 'cache-control']) if (resp.headers[k]) h[k] = resp.headers[k]
       res.writeHead(resp.statusCode, h)
@@ -563,6 +581,16 @@ function createPortal(cfg) {
   // Encoder PCs report their streams to the directory and pick up commands from it (see link/directory). The portal queues
   // commands, either from the Encoder control page or from a schedule that has come due, and watches for the answer.
   const updates = openUpdates(cfg.updatesDir)
+  // With the portal on its own server, the Link directory (on the media server) hands out the agent's copy of the releases:
+  // every change is copied there. Returns an error message, or '' when the copy is in step (or there is no agent).
+  const syncUpdates = async app => {
+    if (!remote) return ''
+    try { await remote.syncUpdates(cfg.updatesDir, app); return '' } catch (e) {
+      console.log('update copy failed: ' + e.message)
+      return 'Saved here, but not yet copied to the media server (' + e.message + '). The apps only see it once it is copied: try again from this page.'
+    }
+  }
+  if (remote) setTimeout(() => { for (const a of Object.keys(updates.apps)) syncUpdates(a) }, 3000).unref?.()
   const schedules = sched.openSchedules(cfg.dataDir)
   const awaiting = new Map()   // command seq -> what it was for, until the PC has answered
   const hostsNow = async () => { try { return (await dir('/v1/hosts')).hosts || [] } catch { return null } }
@@ -610,15 +638,13 @@ function createPortal(cfg) {
   }
   const withNext = e => { const n = sched.nextRun(e, Date.now(), S().scheduleTz); return { ...e, next: n ? { at: n.at, action: n.action } : null } }
 
-  const captestDir = path.join(cfg.dataDir, 'captest')
-  const readJsonFile = f => { try { return JSON.parse(fs.readFileSync(path.join(captestDir, f), 'utf8')) } catch { return null } }
-  const captestState = () => {
-    const status = readJsonFile('status.json')
-    let fresh = false
-    try { fresh = Date.now() - fs.statSync(path.join(captestDir, 'status.json')).mtimeMs < 15000 } catch { /* no file */ }
-    const requested = fs.existsSync(path.join(ctlDir, 'request'))
+  const captestState = async () => {
+    const c = await host.captest()
+    const status = c.status
+    const fresh = c.statusAgeMs != null && c.statusAgeMs < 15000
+    const requested = !!c.requested
     const unfinished = !!status && status.phase !== 'done'
-    return { running: unfinished && fresh, stalled: unfinished && !fresh && !requested, starting: !status && requested, status, history: readJsonFile('history.json') || [] }
+    return { running: unfinished && fresh, stalled: unfinished && !fresh && !requested, starting: !status && requested, status, history: c.history || [] }
   }
 
   // ── Comms (the intercom server): controls and permissions only, never audio ────────────────────────────
@@ -810,36 +836,36 @@ function createPortal(cfg) {
     if (sub === 'comms/standby' && m === 'GET') {
       let local = null
       try {
-        const r = await fetch(cfg.localComms + '/health', { signal: AbortSignal.timeout(3000) })
+        const r = await upFetch(cfg.localComms + '/health', { signal: AbortSignal.timeout(3000) })
         if (r.ok) local = await r.json()
       } catch { /* no Comms server on this machine */ }
       const c = admin.comms
       let pending = ''
-      try { pending = fs.readFileSync(path.join(ctlDir, 'request'), 'utf8').trim() } catch { /* none */ }
+      try { pending = await host.ctlPending() } catch { /* agent not answering */ }
       return send(res, 200, { local, primaryUrl: c ? c.url : '', self: c ? isSelf(c.url, req) : false, pending: pending.startsWith('comms-standby') ? pending : '' })
     }
     if (sub === 'comms/standby' && m === 'POST') return commsOf(res)(async () => {
       const b = await readJson(req) || {}
       const c = admin.comms
-      fs.mkdirSync(ctlDir, { recursive: true })
       if (!b.on) {
-        fs.writeFileSync(path.join(ctlDir, 'request'), 'comms-standby-off\n')
+        await host.ctl('comms-standby-off')
         admin.audit('owner', 'comms.standby.off', '', ip)
         return send(res, 200, { ok: true })
       }
       if (isSelf(c.url, req)) return send(res, 400, { error: 'the portal is connected to this server\'s own Comms; connect it to the main Comms server first' })
-      const username = ('standby-' + os.hostname().toLowerCase().replace(/[^a-z0-9-]+/g, '-')).slice(0, 40).replace(/-+$/, '')
+      // Named after the media server whose Comms becomes the backup (this machine, or the agent's).
+      let mediaHost = os.hostname()
+      if (remote) { try { mediaHost = (await host.system([], [])).system.host || mediaHost } catch { /* keep */ } }
+      const username = ('standby-' + mediaHost.toLowerCase().replace(/[^a-z0-9-]+/g, '-')).slice(0, 40).replace(/-+$/, '')
       const password = crypto.randomBytes(24).toString('hex')
       const st = await comms.call('GET', 'state')
       const had = (st.users || []).find(u => u.username === username)
       if (had) await comms.call('PUT', 'users/' + encodeURIComponent(had.id), { password, admin: true, disabled: false })
-      else await comms.call('POST', 'users', { username, name: 'Standby ' + os.hostname().slice(0, 20), title: 'Backup server', password, admin: true })
-      const file = path.join(ctlDir, 'standby.json')
+      else await comms.call('POST', 'users', { username, name: 'Standby ' + mediaHost.slice(0, 20), title: 'Backup server', password, admin: true })
       // A main server with a publicly trusted certificate is checked the normal way; only a self-signed one is pinned.
       let pem = c.pem || ''
       if (pem) { try { if ((await commsLib.probeCert(c.url)).trusted) pem = '' } catch { /* keep the pin */ } }
-      fs.writeFileSync(file, JSON.stringify({ url: c.url, user: username, password, pem }), { mode: 0o600 })
-      fs.writeFileSync(path.join(ctlDir, 'request'), 'comms-standby\n')
+      await host.ctl('comms-standby', { 'standby.json': { url: c.url, user: username, password, pem } })
       admin.audit('owner', 'comms.standby.on', c.url + ' as ' + username, ip)
       return send(res, 200, { ok: true, user: username })
     })
@@ -938,7 +964,8 @@ function createPortal(cfg) {
       try { got = await updates.receive(parsed.app, parsed.file, req) } catch (e) { return send(res, 400, { error: e.message }) }
       const st = updates.publish(parsed.app, { version: parsed.version, file: parsed.file, sha256: got.sha256, size: got.size, notes: q.get('notes') })
       admin.audit('owner', 'updates.upload', `${parsed.file} (${Math.round(got.size / 1048576)} MB), held back until released`, ip)
-      return send(res, 200, st)
+      const syncErr = await syncUpdates(parsed.app)
+      return send(res, 200, syncErr ? { ...st, warning: syncErr } : st)
     }
     let up
     if ((up = sub.match(/^updates\/([a-z]+)\/(rollout|rollback)$/)) && m === 'POST' && updates.apps[up[1]]) {
@@ -947,16 +974,19 @@ function createPortal(cfg) {
         if (up[2] === 'rollout') {
           const st = updates.setRollout(up[1], b.mode, b.hosts)
           admin.audit('owner', 'updates.rollout', `${up[1]} ${st.latest.version}: ${b.mode}${b.mode === 'only' ? ' ' + st.latest.allow.join(', ') : ''}`, ip)
-          return send(res, 200, st)
+          const syncErr = await syncUpdates(up[1])
+          return send(res, 200, syncErr ? { ...st, warning: syncErr } : st)
         }
         const st = updates.rollback(up[1], String(b.version || ''))
         admin.audit('owner', 'updates.rollback', `${up[1]} back to ${st.latest.version}, held back until released`, ip)
-        return send(res, 200, st)
+        const syncErr = await syncUpdates(up[1])
+        return send(res, 200, syncErr ? { ...st, warning: syncErr } : st)
       } catch (e) { return send(res, 400, { error: e.message }) }
     }
     if ((up = sub.match(/^updates\/([a-z]+)\/(\d+\.\d+\.\d+)$/)) && m === 'DELETE' && updates.apps[up[1]]) {
       try { updates.remove(up[1], up[2]) } catch (e) { return send(res, 400, { error: e.message }) }
       admin.audit('owner', 'updates.delete', `${up[1]} ${up[2]}`, ip)
+      await syncUpdates(up[1])
       return send(res, 200, updates.state(up[1]))
     }
     if (sub === 'encoders' && m === 'GET') {
@@ -1009,39 +1039,65 @@ function createPortal(cfg) {
       return send(res, 200, { ok: true })
     }
     if (sub === 'health' && m === 'GET') return send(res, 200, await health())
+    // The media server: this machine, or one paired through its Arena agent with the code its installer printed.
+    if (sub === 'mediaserver' && m === 'GET') {
+      let host = ''
+      if (remote) { try { host = (await remote.system([], [])).system.host } catch { /* not answering */ } }
+      return send(res, 200, { mode: remote ? 'agent' : 'local', url: cfg.agentUrl || '', host, fromEnv: agentFromEnv })
+    }
+    if (sub === 'mediaserver/pair' && m === 'POST') {
+      if (agentFromEnv) return send(res, 409, { error: 'the media server is set in the portal\'s env file; change it there' })
+      const b = await readJson(req) || {}
+      let u
+      try { u = commsLib.parseUrl(b.url) } catch (e) { return send(res, 400, { error: e.message }) }
+      if (u.protocol !== 'https:' && !/^(127\.|localhost$)/.test(u.hostname)) return send(res, 400, { error: 'the media server address must start with https://' })
+      const url = u.origin
+      let got
+      try {
+        const r = await fetch(url + '/agent/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: String(b.code || '') }), signal: AbortSignal.timeout(10000) })
+        got = await r.json().catch(() => ({}))
+        if (!r.ok) return send(res, r.status === 403 || r.status === 410 ? 400 : 502, { error: got.error || 'the media server answered HTTP ' + r.status })
+        // Prove the key works before keeping it.
+        await createRemoteHost({ url, key: got.key, fetchImpl: cfg.fetchImpl }).system([], [])
+      } catch (e) { return send(res, 502, { error: 'could not pair with ' + url + ': ' + (e.cause?.code || e.message) }) }
+      const seal = v => (v ? commsLib.seal(cfg.secret, v) : '')
+      admin.setAgent({ url, key: seal(got.key), linkKey: seal(got.linkKey), recToken: seal(got.recToken), pairedAt: Date.now() })
+      admin.audit('owner', 'mediaserver.pair', url, ip)
+      send(res, 200, { ok: true, restarting: true })
+      return cfg.restart?.()
+    }
+    if (sub === 'mediaserver/unpair' && m === 'POST') {
+      if (agentFromEnv) return send(res, 409, { error: 'the media server is set in the portal\'s env file; change it there' })
+      admin.setAgent(null)
+      admin.audit('owner', 'mediaserver.unpair', cfg.agentUrl || '', ip)
+      send(res, 200, { ok: true, restarting: true })
+      return cfg.restart?.()
+    }
     let sm
     if ((sm = sub.match(/^services\/([a-z0-9-]+)\/restart$/)) && m === 'POST') {
       const svc = SERVICES.find(s => s[0] === sm[1])
       if (!svc) return send(res, 404, { error: 'unknown service' })
-      try {
-        fs.mkdirSync(ctlDir, { recursive: true })
-        fs.writeFileSync(path.join(ctlDir, 'request'), svc[0] + '\n')
-      } catch (e) { return send(res, 500, { error: 'could not leave the restart request: ' + e.message }) }
+      try { await host.ctl(svc[0]) } catch (e) { return send(res, 500, { error: 'could not leave the restart request: ' + e.message }) }
       admin.audit('owner', 'service.restart', svc[0], ip)
       return send(res, 200, { ok: true, requested: svc[0] })
     }
 
     // Capacity test: the runner (captest.js) is started by the root helper as its own service; the portal only
     // leaves the request and reads what the runner writes.
-    if (sub === 'captest' && m === 'GET') return send(res, 200, captestState())
+    if (sub === 'captest' && m === 'GET') { try { return send(res, 200, await captestState()) } catch (e) { return send(res, 502, { error: e.message }) } }
     if (sub === 'captest/start' && m === 'POST') {
       const b = await readJson(req)
       if (!b || b.ack !== true) return send(res, 400, { error: 'tick the box to confirm this loads the live server' })
-      if (captestState().running) return send(res, 409, { error: 'a capacity test is already running' })
+      if ((await captestState()).running) return send(res, 409, { error: 'a capacity test is already running' })
       const live = (await encoders()).filter(e => !/^CT-/.test(e.name))
       if (live.length && b.allowLive !== true) return send(res, 409, { error: `live streams are on air (${live.map(e => e.name).join(', ')}). Stop them, or allow the test to run alongside them.`, live: live.map(e => e.name) })
       const cfgOut = captest.defaults(b)
-      try {
-        fs.mkdirSync(ctlDir, { recursive: true })
-        try { fs.unlinkSync(path.join(captestDir, 'status.json')) } catch { /* none yet */ }
-        fs.writeFileSync(path.join(ctlDir, 'captest.json'), JSON.stringify(cfgOut))
-        fs.writeFileSync(path.join(ctlDir, 'request'), 'captest-start\n')
-      } catch (e) { return send(res, 500, { error: 'could not leave the request: ' + e.message }) }
+      try { await host.ctl('captest-start', { 'captest.json': cfgOut }) } catch (e) { return send(res, 500, { error: 'could not leave the request: ' + e.message }) }
       admin.audit('owner', 'captest.start', JSON.stringify({ streams: cfgOut.streamsMax, step: cfgOut.step, live: live.length }), ip)
       return send(res, 200, { ok: true, config: cfgOut })
     }
     if (sub === 'captest/stop' && m === 'POST') {
-      try { fs.mkdirSync(ctlDir, { recursive: true }); fs.writeFileSync(path.join(ctlDir, 'request'), 'captest-stop\n') } catch (e) { return send(res, 500, { error: e.message }) }
+      try { await host.ctl('captest-stop') } catch (e) { return send(res, 500, { error: e.message }) }
       admin.audit('owner', 'captest.stop', '', ip)
       return send(res, 200, { ok: true })
     }
@@ -1068,7 +1124,7 @@ function createPortal(cfg) {
     const offer = (await readBody(req, 65536)).toString()
     let r
     try {
-      r = await fetch(`${cfg.mediamtxWebrtc}/${name}/whep`, { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: offer, signal: AbortSignal.timeout(15000) })
+      r = await upFetch(`${cfg.mediamtxWebrtc}/${name}/whep`, { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: offer, signal: AbortSignal.timeout(15000) })
     } catch { return send(res, 502, { error: 'media server unavailable' }) }
     const text = await r.text()
     if (r.status !== 201) return send(res, r.status === 404 ? 404 : 502, { error: 'stream is not ready yet' })
@@ -1121,7 +1177,7 @@ function createPortal(cfg) {
       const name = pathName(e.relay.name)
       const body = m === 'PATCH' ? (await readBody(req, 65536)) : undefined
       try {
-        const r = await fetch(`${cfg.mediamtxWebrtc}/${name}/whep/${mm[1]}`, { method: m, headers: m === 'PATCH' ? { 'Content-Type': req.headers['content-type'] || 'application/trickle-ice-sdpfrag' } : {}, body, signal: AbortSignal.timeout(5000) })
+        const r = await upFetch(`${cfg.mediamtxWebrtc}/${name}/whep/${mm[1]}`, { method: m, headers: m === 'PATCH' ? { 'Content-Type': req.headers['content-type'] || 'application/trickle-ice-sdpfrag' } : {}, body, signal: AbortSignal.timeout(5000) })
         res.writeHead(r.status === 204 || r.status === 200 ? 204 : r.status); return res.end()
       } catch { return send(res, 502, { error: 'media server unavailable' }) }
     }
@@ -1137,7 +1193,7 @@ function createPortal(cfg) {
       else res.end()
     })
   })
-  server.on('close', () => { thumbs.stopAll(); admin.flush(); clearInterval(monitorTimer); clearInterval(scheduleTimer); monitor.flush() })
+  server.on('close', () => { host.stop(); admin.flush(); clearInterval(monitorTimer); clearInterval(scheduleTimer); monitor.flush() })
   return { server, store, pathName, thumbs, admin, monitor, schedules, scheduleTick }
 }
 
@@ -1145,6 +1201,8 @@ module.exports = { createPortal, loadConfig }
 
 if (require.main === module) {
   const cfg = loadConfig()
+  // After pairing with a media server (or unpairing), exit so systemd starts the portal again with the new addresses.
+  cfg.restart = () => setTimeout(() => process.exit(0), 300)
   const { server, store } = createPortal(cfg)
   server.listen(cfg.port, '127.0.0.1', () => console.log(`arena portal on 127.0.0.1:${cfg.port}`))
   const bye = () => { store.flush(); process.exit(0) }

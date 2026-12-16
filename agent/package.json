@@ -1,0 +1,7 @@
+{
+  "name": "arena-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lets a Portal on its own server manage an Arena media server",
+  "scripts": { "start": "node server.js", "test": "node --test" }
+}

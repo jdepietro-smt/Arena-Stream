@@ -109,6 +109,9 @@ function openAdmin(dir) {
     // The Comms connection (address, admin sign-in with the password sealed, pinned certificate), or null.
     get comms() { return data.comms },
     setComms(c) { data.comms = c || null; flush() },
+    // The media server this portal manages through its Arena agent: { url, key, linkKey, recToken }, secrets sealed.
+    get agent() { return data.agent || null },
+    setAgent(a) { data.agent = a || null; flush() },
     // A portal account linked to a Comms account (by Comms user id), or null.
     commsLink: name => { const u = data.users[String(name).toLowerCase()]; return u && u.comms ? u.comms : null },
     setCommsLink(name, link) {

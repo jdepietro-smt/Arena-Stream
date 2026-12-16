@@ -694,11 +694,40 @@ async function updatesSection(box) {
   healthTimer = setInterval(() => { if (adminSub === 'updates' && tab === 'admin' && !document.hidden && !document.querySelector('.modal') && !document.activeElement?.matches?.('input')) draw().catch(() => {}) }, 7000)
 }
 
+// Which media server the portal manages: its own machine, or another one through that server's Arena agent.
+async function mediaServerCard(box) {
+  const ms = await oapi('/mediaserver')
+  const err = el('div', { class: 'err' })
+  if (ms.mode === 'local') {
+    const url = el('input', { type: 'text', placeholder: 'https://5.78.236.254', style: 'min-width:240px' })
+    const code = el('input', { type: 'text', placeholder: 'pairing code, e.g. abcd-efgh-jkmn', autocomplete: 'off', spellcheck: 'false', style: 'min-width:220px' })
+    const go = el('button', { class: 'b', onclick: async () => {
+      err.textContent = ''; go.disabled = true
+      try { await oapi('/mediaserver/pair', 'POST', { url: url.value, code: code.value }); box.replaceChildren(el('div', { class: 'hint', style: 'color:var(--ok)' }, 'Paired. The portal is restarting to use it; this page reloads in a few seconds.')); setTimeout(() => location.reload(), 5000) }
+      catch (e) { flash(err, e.message); go.disabled = false }
+    } }, 'Pair')
+    box.replaceChildren(el('div', { class: 'card', style: 'max-width:760px;margin:0 0 18px' }, el('h2', {}, 'Media server'),
+      el('div', { class: 'hint' }, 'The portal manages the media server it runs on (video, relay, directory, recorder). To run the portal on a server of its own instead, install the Arena agent on the media server (bash agent/deploy/install.sh there), then enter that server\'s address and the pairing code the installer printed.'),
+      el('div', { class: 'row' }, url, code, go), err))
+    return
+  }
+  const unpair = ms.fromEnv ? null : el('button', { class: 'b ghost', onclick: async () => {
+    if (!confirm('Stop managing ' + ms.url + ' from here? The portal goes back to managing the machine it runs on.')) return
+    try { await oapi('/mediaserver/unpair', 'POST'); box.replaceChildren(el('div', { class: 'hint' }, 'Unpaired. The portal is restarting; this page reloads in a few seconds.')); setTimeout(() => location.reload(), 5000) } catch (e) { flash(err, e.message) }
+  } }, 'Unpair')
+  box.replaceChildren(el('div', { class: 'card', style: 'max-width:760px;margin:0 0 18px' }, el('div', { class: 'row' }, el('h2', { style: 'margin:0' }, 'Media server'), el('div', { class: 'sp' }), unpair),
+    el('div', { class: 'hint', style: 'margin:6px 0 0' }, 'Managed through its Arena agent: ' + ms.url + (ms.host ? '  (' + ms.host + ')' : '') + '. The services, load and disks below are that server\'s; video goes from it straight to viewers.'), err))
+}
+
 async function healthSection(box) {
+  const msBox = el('div'), inner = el('div')
+  box.replaceChildren(msBox, inner)
+  try { await mediaServerCard(msBox) } catch (e) { msBox.replaceChildren(el('div', { class: 'err' }, e.message)) }
   const draw = async () => {
     const h = await oapi('/health')
     const warn = n => n === 'arena-lowlat' || n === 'mediamtx' || n === 'arena-link-directory' || n === 'nginx'
-    box.replaceChildren(
+    inner.replaceChildren(
+      h.agentError ? el('div', { class: 'err', style: 'margin-bottom:12px' }, 'The media server\'s agent is not answering (' + h.agentError + '). What is shown may be incomplete.') : null,
       el('h2', {}, 'Services'),
       el('table', {}, el('thead', {}, el('tr', {}, ['Service', 'State', 'Running since', ''].map(x => el('th', {}, x)))),
         el('tbody', {}, h.services.map(s => el('tr', {}, el('td', {}, s.label, el('span', { class: 'hint' }, '  ' + s.name)),
