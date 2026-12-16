@@ -72,7 +72,10 @@ void main() {
     const tff = opts.tff !== false
     const passthrough = { stream, stop() {}, get interlaced() { return false } }
     const track = stream && stream.getVideoTracks()[0]
-    if (!track || mode === 'off' || typeof HTMLVideoElement === 'undefined' || !('requestVideoFrameCallback' in HTMLVideoElement.prototype)) return passthrough
+    // Frames come straight from the track (MediaStreamTrackProcessor: Chrome, Edge), or else from a hidden video's
+    // frame callbacks (Safari, Firefox).
+    const useProc = typeof MediaStreamTrackProcessor !== 'undefined'
+    if (!track || mode === 'off' || typeof HTMLVideoElement === 'undefined' || (!useProc && !('requestVideoFrameCallback' in HTMLVideoElement.prototype))) return passthrough
     const canvas = document.createElement('canvas')
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: false, desynchronized: true })
     if (!gl || !canvas.captureStream) return passthrough
@@ -96,12 +99,7 @@ void main() {
     const uCur = U('cur'), uPrev = U('prev'), uField = U('field'), uOn = U('on'), uW = U('W'), uH = U('H')
     gl.uniform1i(uCur, 0); gl.uniform1i(uPrev, 1)
 
-    // The received video plays in a hidden element; what people see is the canvas, as a stream of its own.
-    const src = document.createElement('video')
-    src.muted = true; src.playsInline = true; src.srcObject = new MediaStream([track])
-    src.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1'
-    document.body.appendChild(src)
-    src.play().catch(() => {})
+    // What people see is the canvas, as a stream of its own.
     const out = canvas.captureStream()
     const outStream = new MediaStream([...out.getVideoTracks(), ...stream.getAudioTracks()])
 
@@ -112,9 +110,8 @@ void main() {
       gl.uniform1i(uField, field); gl.uniform1i(uOn, on ? 1 : 0)
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     }
-    const onFrame = () => {
+    const onFrame = (src, w, h) => {
       if (stopped) return
-      const w = src.videoWidth, h = src.videoHeight
       if (w && h) {
         if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h); have = 0 }
         curIdx ^= 1
@@ -136,14 +133,35 @@ void main() {
           } catch (e) { /* not drawable yet */ }
         }
       }
-      src.requestVideoFrameCallback(onFrame)
     }
-    src.requestVideoFrameCallback(onFrame)
+    let reader = null, vid = null
+    if (useProc) {
+      reader = new MediaStreamTrackProcessor({ track }).readable.getReader()
+      ;(async () => {
+        while (!stopped) {
+          let r
+          try { r = await reader.read() } catch (e) { break }
+          if (r.done) break
+          const f = r.value
+          try { onFrame(f, f.displayWidth, f.displayHeight) } finally { f.close() }
+        }
+      })()
+    } else {
+      // A hidden video on top of everything (a covered one may stop reporting frames).
+      vid = document.createElement('video')
+      vid.muted = true; vid.playsInline = true; vid.srcObject = new MediaStream([track])
+      vid.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:2147483647'
+      document.body.appendChild(vid)
+      vid.play().catch(() => {})
+      const tick = () => { if (stopped) return; onFrame(vid, vid.videoWidth, vid.videoHeight); vid.requestVideoFrameCallback(tick) }
+      vid.requestVideoFrameCallback(tick)
+    }
     const stop = () => {
       if (stopped) return
       stopped = true; cancelAnimationFrame(raf)
       for (const t of out.getVideoTracks()) t.stop()
-      src.srcObject = null; src.remove()
+      if (reader) reader.cancel().catch(() => {})
+      if (vid) { vid.srcObject = null; vid.remove() }
       gl.getExtension('WEBGL_lose_context')?.loseContext()
     }
     track.addEventListener('ended', stop)
