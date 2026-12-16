@@ -13,7 +13,7 @@ video{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;b
 .msg.hide{display:none}.msg.sound{background:transparent;align-items:flex-end;pointer-events:none}.msg.sound button{pointer-events:auto}
 button{background:var(--acc);border:0;color:#191919;font:inherit;font-weight:600;padding:10px 20px;border-radius:6px;cursor:pointer}
 .live{display:inline-block;width:9px;height:9px;border-radius:50%;background:#555}.live.on{background:#34d058;box-shadow:0 0 8px #34d058}
-</style></head><body>
+</style><!--DEINT--></head><body>
 <header><b>Live</b><span id="title">{{TITLE}}</span><span style="flex:1"></span><span id="info"></span><i class="live" id="led"></i></header>
 <div class="stage" id="cfg" data-ice="{{ICE}}">
 <video id="v" autoplay playsinline muted></video>
@@ -23,7 +23,7 @@ button{background:var(--acc);border:0;color:#191919;font:inherit;font-weight:600
 const ID = '{{ID}}'
 const ICE = JSON.parse(document.getElementById('cfg').dataset.ice)
 const v = document.getElementById('v'), msg = document.getElementById('msg'), led = document.getElementById('led'), info = document.getElementById('info')
-let pc = null, sessionUrl = null, starting = false, lastBytes = 0, lastT = 0
+let pc = null, sessionUrl = null, starting = false, lastBytes = 0, lastT = 0, dein = null
 
 function say(t) { msg.className = 'msg'; msg.replaceChildren(document.createTextNode(t)) }
 function hideMsg() { msg.className = 'msg hide' }
@@ -31,6 +31,7 @@ function hideMsg() { msg.className = 'msg hide' }
 async function stop() {
   if (sessionUrl) { fetch(sessionUrl, { method: 'DELETE' }).catch(() => {}); sessionUrl = null }
   if (pc) { try { pc.close() } catch (e) {} pc = null }
+  if (dein) { dein.stop(); dein = null }
   led.classList.remove('on'); v.srcObject = null
 }
 
@@ -40,7 +41,12 @@ async function start() {
   try {
     pc = new RTCPeerConnection({ iceServers: ICE })
     pc.addTransceiver('video', { direction: 'recvonly' }); pc.addTransceiver('audio', { direction: 'recvonly' })
-    pc.ontrack = e => { v.srcObject = e.streams[0] }
+    // Interlaced video (1080i) is combed in motion unless deinterlaced here; 'auto' switches on when it sees combing.
+    pc.ontrack = e => {
+      if (e.track.kind !== 'video' || dein) return
+      dein = window.ArenaDeint ? ArenaDeint.wrap(e.streams[0], { mode: 'auto' }) : { stream: e.streams[0], stop() {} }
+      v.srcObject = dein.stream
+    }
     pc.onconnectionstatechange = () => {
       if (!pc) return
       if (pc.connectionState === 'connected') { hideMsg(); led.classList.add('on') }

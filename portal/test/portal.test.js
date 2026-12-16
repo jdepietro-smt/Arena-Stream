@@ -190,6 +190,7 @@ test('link lifecycle: create, view page, whep, revoke', async () => {
     t.resetCookie()   // a viewer has no admin cookie
     const page = await t.call(`/w/${id}`, { useCookie: false })
     assert.equal(page.status, 200); assert.match(page.body, /RTCPeerConnection/); assert.match(page.body, new RegExp(`'${id}'`))
+    assert.match(page.body, /ArenaDeint = \{/); assert.doesNotMatch(page.body, /<!--DEINT-->/)   // interlaced video is deinterlaced in the browser
     assert.deepEqual((await t.call(`/w/${id}/state`, { useCookie: false })).body.state, 'live')
 
     const w = await t.call(`/w/${id}/whep`, { method: 'POST', raw: true, body: 'OFFER-SDP', headers: { 'Content-Type': 'application/sdp' }, useCookie: false })

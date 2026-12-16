@@ -69,7 +69,8 @@ function loadConfig(env = process.env) {
 }
 
 const PUBLIC_DIR = path.join(__dirname, 'public')
-const readPublic = f => fs.readFileSync(path.join(PUBLIC_DIR, f), 'utf8')
+// Pages carry the browser deinterlacer (public/deint.js) inline where they say <!--DEINT-->.
+const readPublic = f => fs.readFileSync(path.join(PUBLIC_DIR, f), 'utf8').replace('<!--DEINT-->', () => '<script>' + fs.readFileSync(path.join(PUBLIC_DIR, 'deint.js'), 'utf8') + '</script>')
 
 const SESSION_SEC = 12 * 3600
 const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }]

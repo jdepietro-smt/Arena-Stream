@@ -16,7 +16,7 @@ function createThumbs({ ffmpeg = 'ffmpeg', dir, relaySrt, latencyMs = 150, every
   function args(name, file) {
     return ['-hide_banner', '-loglevel', 'error', '-threads', '1', '-probesize', '1000000', '-analyzeduration', '500000', '-skip_frame', 'nokey',
       '-i', `srt://${relaySrt}?streamid=read:${name}&mode=caller&latency=${val(latencyMs)}`,
-      '-an', '-vf', `scale=480:-2:flags=area,fps=1/${val(everySec)}`, '-q:v', '6',
+      '-an', '-vf', `fps=1/${val(everySec)},yadif=deint=interlaced,scale=480:-2:flags=area`, '-q:v', '6',
       '-f', 'image2', '-update', '1', '-atomic_writing', '1', '-y', file]
   }
 

@@ -83,7 +83,7 @@ table.grid tbody tr:hover td{background:#1a1f27}
 .tl .tick{position:absolute;bottom:3px;font-size:10px;color:var(--mut);transform:translateX(-50%);pointer-events:none}.tl .gridl{position:absolute;top:0;bottom:16px;width:1px;background:#232a34}
 video.recvid{width:100%;max-height:420px;background:#000;border-radius:8px}
 .err{color:var(--bad);font-size:13px;min-height:1.2em}.hint{color:var(--mut);font-size:12px}h2{margin:0 0 10px;font-size:13px;letter-spacing:.1em;color:var(--mut);text-transform:uppercase;font-weight:600}
-</style></head><body>
+</style><!--DEINT--></head><body>
 <div id="app"></div>
 <script>
 const $app = document.getElementById('app')
@@ -194,11 +194,16 @@ async function fetchThumbs() {
   if (changed) for (const i of document.querySelectorAll('img.thumb')) if (thumbCache[i.dataset.sid] && i.src !== thumbCache[i.dataset.sid]) i.src = thumbCache[i.dataset.sid]
 }
 
-async function playWhep(base, video, say) {
+// deint: how to deinterlace for the browser (ArenaDeint.modeFor(format)); interlaced video is combed in motion otherwise.
+async function playWhep(base, video, say, deint) {
   const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] })
-  let session = null, closed = false
+  let session = null, closed = false, dein = null
   pc.addTransceiver('video', { direction: 'recvonly' }); pc.addTransceiver('audio', { direction: 'recvonly' })
-  pc.ontrack = e => { video.srcObject = e.streams[0] }
+  pc.ontrack = e => {
+    if (e.track.kind !== 'video' || dein) return
+    dein = window.ArenaDeint ? ArenaDeint.wrap(e.streams[0], deint || { mode: 'auto' }) : { stream: e.streams[0], stop() {} }
+    video.srcObject = dein.stream
+  }
   pc.onconnectionstatechange = () => { if (pc.connectionState === 'connected') say(''); if (pc.connectionState === 'failed' && !closed) say('Connection lost') }
   try {
     await pc.setLocalDescription(await pc.createOffer())
@@ -208,7 +213,7 @@ async function playWhep(base, video, say) {
     session = r.headers.get('Location')
     await pc.setRemoteDescription({ type: 'answer', sdp: await r.text() })
   } catch (e) { say(e.message) }
-  return () => { closed = true; if (session) fetch(session, { method: 'DELETE' }).catch(() => {}); try { pc.close() } catch (e) { /* closed */ } }
+  return () => { closed = true; if (dein) dein.stop(); if (session) fetch(session, { method: 'DELETE' }).catch(() => {}); try { pc.close() } catch (e) { /* closed */ } }
 }
 
 function liveDialog(s) {
@@ -221,7 +226,7 @@ function liveDialog(s) {
     el('h2', {}, 'Live: ' + s.name + '  ' + (s.format || '')), video, msg,
     el('div', { class: 'row' }, el('button', { class: 'b', onclick: close }, 'Close'), el('span', { class: 'hint' }, 'Sends the full stream to this browser; close it when you are done.'))))
   document.body.append(dlg)
-  playWhep('/portal/api/whep/' + encodeURIComponent(s.id), video, t => { msg.textContent = t })
+  playWhep('/portal/api/whep/' + encodeURIComponent(s.id), video, t => { msg.textContent = t }, window.ArenaDeint && ArenaDeint.modeFor(s.format))
     .then(f => { if (!dlg.isConnected) f(); else stop = f })
 }
 
