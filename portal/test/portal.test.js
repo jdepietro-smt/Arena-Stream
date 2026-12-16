@@ -814,6 +814,7 @@ function fakeComms(opts = {}) {
         st.users.push(u); return send(201, u)
       }
       if (kind === 'users' && req.method === 'PUT') { const u = st.users.find(x => x.id === id); if (!u) return send(404, { error: 'No such user' }); Object.assign(u, body); return send(200, u) }
+      if (kind === 'channels' && req.method === 'PUT') { const c = st.channels.find(x => x.id === id); if (!c) return send(404, { error: 'No such channel' }); Object.assign(c, body); return send(200, c) }
       if (kind === 'groups' && req.method === 'POST') { const g = { id: String(body.name).toLowerCase(), name: body.name, selfJoin: !!body.selfJoin, grants: body.grants || {} }; st.groups.push(g); return send(201, g) }
       if (kind === 'groups' && req.method === 'PUT') { const g = st.groups.find(x => x.id === id); if (!g) return send(404, { error: 'No such group' }); Object.assign(g, body); return send(200, g) }
       if (kind === 'groups' && req.method === 'DELETE') { st.groups = st.groups.filter(x => x.id !== id); return send(200, { ok: true }) }
@@ -863,6 +864,10 @@ test('comms: kick, group and permission changes pass through, and only the allow
     assert.equal(g.name, 'Audio')
     assert.equal((await t.call('/portal/api/owner/comms/groups/audio', { method: 'PUT', body: { grants: { prod: { listen: true } } } })).body.grants.prod.talk, undefined)
     assert.equal((await t.call('/portal/api/owner/comms/groups/audio', { method: 'DELETE' })).status, 200)
+    // the channel's name in the Comms app passes through; nothing else rides along with it
+    const ch = await t.call('/portal/api/owner/comms/channels/prod', { method: 'PUT', body: { label: 'PROD', name: 'Renamed', color: '#000000' } })
+    assert.equal(ch.status, 200); assert.equal(fc.st.channels[0].label, 'PROD'); assert.equal(fc.st.channels[0].name, 'PRODUCTION'); assert.equal(fc.st.channels[0].color, undefined)
+    assert.ok(t.admin.auditList().some(e => e.action === 'comms.channel.label'))
     assert.ok(!fc.st.groups.some(x => x.id === 'audio'))
 
     // only groups, overrides, disabled and title: a request for the admin flag or a password is dropped
@@ -1116,7 +1121,7 @@ test('software updates: owner only, upload is checked, releases start held back,
 
     t.setHosts([{ ...PC(), host: 'garden-pc', version: '0.1.0', updater: { state: 'ready', pending: '0.2.0' } }])
     const list = (await t.call('/portal/api/owner/updates')).body
-    assert.deepEqual(list.apps.map(a => a.app), ['link'])                       // the standalone Decoder app cannot update itself yet
+    assert.deepEqual(list.apps.map(a => a.app), ['link', 'decoder', 'comms', 'remote'])   // every app that updates itself
     const row = list.fleet.find(x => x.pc === 'garden-pc')
     assert.deepEqual([row.version, row.updater.pending, row.roles], ['0.1.0', '0.2.0', ['encoder']])
     const act = (await t.call('/portal/api/owner/activity?action=updates')).body.entries.map(e => e.action)
