@@ -54,6 +54,7 @@ function loadConfig(env = process.env) {
     updatesDir: env.PORTAL_UPDATES_DIR || '/var/lib/arena-updates',   // app releases; the Link directory serves them to the apps
     scheduleEverySec: parseInt(env.PORTAL_SCHEDULE_SEC || '10', 10),   // how often schedules are checked (0 = off)
     monitorEverySec: parseInt(env.PORTAL_MONITOR_SEC || '5', 10),   // how often the system is checked for alerts (0 = off)
+    localComms: (env.PORTAL_LOCAL_COMMS || 'http://127.0.0.1:8900').replace(/\/$/, ''), // this machine's own Comms server, if any
     ctlDir: env.PORTAL_CTL_DIR || '',                               // where restart requests are left for the root helper
   }
 }
@@ -73,6 +74,13 @@ function createPortal(cfg) {
   const relayLatency = () => S().relayLatencyMs || cfg.relayLatencyMs
   const publicBase = () => S().publicBase || cfg.publicBase
   const ctlDir = cfg.ctlDir || path.join(cfg.dataDir, 'ctl')
+  // Is this Comms address this very machine (the address the browser used to reach the portal, or loopback)?
+  const isSelf = cfg.isSelf || ((url, req) => {
+    let h = ''
+    try { h = new URL(url).hostname.replace(/^\[|\]$/g, '') } catch { return false }
+    const mine = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '')
+    return h === mine || h === 'localhost' || h === '::1' || h.startsWith('127.')
+  })
   const run = cfg.execFile || execFile
   if (!admin.ownerPwHash && cfg.ownerInit) { admin.ownerPwHash = auth.hashPassword(cfg.ownerInit); admin.audit('system', 'owner.init', 'owner password set from the installer') }
   const thumbs = createThumbs({ ffmpeg: cfg.ffmpeg, dir: cfg.thumbDir, relaySrt: cfg.relaySrt, latencyMs: relayLatency, everySec: () => S().thumbEverySec, spawn: cfg.spawn, log: m => console.log(m) })
@@ -794,6 +802,43 @@ function createPortal(cfg) {
       admin.setComms(null); comms.forget(); admin.audit('owner', 'comms.disconnect', '', ip)
       return send(res, 200, { ok: true })
     }
+    // Backup server: this machine's own Comms server becomes a read-only standby of the Comms server the portal manages
+    // (it copies accounts, groups and channels, and takes over if that one goes down). The portal makes a dedicated
+    // admin account for it on the main server, then hands the root helper (deploy/ctl.sh) the address, that account
+    // and the pinned certificate; the helper writes them into /etc/arena-comms/env and restarts arena-comms.
+    if (sub === 'comms/standby' && m === 'GET') {
+      let local = null
+      try {
+        const r = await fetch(cfg.localComms + '/health', { signal: AbortSignal.timeout(3000) })
+        if (r.ok) local = await r.json()
+      } catch { /* no Comms server on this machine */ }
+      const c = admin.comms
+      let pending = ''
+      try { pending = fs.readFileSync(path.join(ctlDir, 'request'), 'utf8').trim() } catch { /* none */ }
+      return send(res, 200, { local, primaryUrl: c ? c.url : '', self: c ? isSelf(c.url, req) : false, pending: pending.startsWith('comms-standby') ? pending : '' })
+    }
+    if (sub === 'comms/standby' && m === 'POST') return commsOf(res)(async () => {
+      const b = await readJson(req) || {}
+      const c = admin.comms
+      fs.mkdirSync(ctlDir, { recursive: true })
+      if (!b.on) {
+        fs.writeFileSync(path.join(ctlDir, 'request'), 'comms-standby-off\n')
+        admin.audit('owner', 'comms.standby.off', '', ip)
+        return send(res, 200, { ok: true })
+      }
+      if (isSelf(c.url, req)) return send(res, 400, { error: 'the portal is connected to this server\'s own Comms; connect it to the main Comms server first' })
+      const username = ('standby-' + os.hostname().toLowerCase().replace(/[^a-z0-9-]+/g, '-')).slice(0, 40).replace(/-+$/, '')
+      const password = crypto.randomBytes(24).toString('hex')
+      const st = await comms.call('GET', 'state')
+      const had = (st.users || []).find(u => u.username === username)
+      if (had) await comms.call('PUT', 'users/' + encodeURIComponent(had.id), { password, admin: true, disabled: false })
+      else await comms.call('POST', 'users', { username, name: 'Standby ' + os.hostname().slice(0, 20), title: 'Backup server', password, admin: true })
+      const file = path.join(ctlDir, 'standby.json')
+      fs.writeFileSync(file, JSON.stringify({ url: c.url, user: username, password, pem: c.pem || '' }), { mode: 0o600 })
+      fs.writeFileSync(path.join(ctlDir, 'request'), 'comms-standby\n')
+      admin.audit('owner', 'comms.standby.on', c.url + ' as ' + username, ip)
+      return send(res, 200, { ok: true, user: username })
+    })
     if (sub === 'comms/state' && m === 'GET') return commsOf(res)(async () => {
       const st = await comms.call('GET', 'state')
       const links = {}

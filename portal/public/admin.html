@@ -790,8 +790,8 @@ async function commsSection(box) {
       el('div', { class: 'sp' }), el('button', { class: 'b ghost', onclick: async () => { if (confirm('Disconnect the portal from Comms? Nothing is deleted on the Comms server.')) { await oapi('/comms/disconnect', 'POST'); refresh() } } }, 'Disconnect')),
     err, tabsBar, live)
 
-  let st = null, portalUsers = [], busy = false
-  const TABS = [['overview', 'Overview'], ['channels', 'Channels'], ['groups', 'Groups'], ['people', 'People'], ['accounts', 'Portal accounts']]
+  let st = null, portalUsers = [], busy = false, sbLast = null
+  const TABS = [['overview', 'Overview'], ['channels', 'Channels'], ['groups', 'Groups'], ['people', 'People'], ['accounts', 'Portal accounts'], ['standby', 'Backup server']]
 
   const paint = () => {
     if (!st) return
@@ -959,7 +959,29 @@ async function commsSection(box) {
         u.commsLinked ? el('span', { class: 'chip ok' }, 'linked') : el('span', { class: 'chip' }, 'not linked'),
         el('button', { class: 'b', onclick: () => commsDialog(u, load) }, u.commsLinked ? 'Edit link' : 'Give a Comms login'))) : empty('No portal accounts yet. Portal accounts are created in Admin.'))
 
-    live.replaceChildren(({ overview, channels: channelsView, groups: groupsView, people: peopleView, accounts: accountsView })[commsTab]())
+    // ── Backup server: make this machine's own Comms server a standby copy of the one the portal manages
+    const standbyView = () => {
+      // Shown from the last answer while a fresh one loads, so the regular refresh does not flicker.
+      const out = el('div', {}, ...(sbLast || [empty('Checking this server\'s Comms...')]))
+      ;(async () => {
+        let sb
+        try { sb = await oapi('/comms/standby') } catch (e) { out.replaceChildren(empty(e.message)); return }
+        const L = sb.local
+        const say = (t, color) => el('div', { class: 'hint', style: 'margin:0 0 10px' + (color ? ';color:' + color : '') }, t)
+        const parts = [say('The Comms server the portal manages (' + sb.primaryUrl + ') is the main one: change settings there. This machine\'s own Comms server can be its backup: it copies the accounts, groups and channels every 30 seconds, read-only, and the apps fall over to it if the main one goes down.')]
+        if (sb.pending) parts.push(say('Applying the change. This takes a few seconds...', 'var(--acc)'))
+        if (!L) parts.push(say('This machine has no Comms server running, so it cannot be a backup.', 'var(--bad)'))
+        else if (L.standby) {
+          parts.push(say('This machine\'s Comms is a backup copy' + (L.lastSync ? ', last copied ' + ago(L.lastSync) : ', not copied yet') + '.', L.lastSync ? 'var(--ok)' : 'var(--acc)'))
+          parts.push(el('button', { class: 'b ghost', disabled: !!sb.pending, onclick: async () => { if (!confirm('Make this machine\'s Comms a separate server again? It keeps the copy it has, and stops following the main one.')) return; try { await oapi('/comms/standby', 'POST', { on: false }); setTimeout(paint, 4000); paint() } catch (e) { flash(err, e.message) } } }, 'Stop being a backup'))
+        } else if (sb.self) parts.push(say('The portal is connected to this machine\'s own Comms. Connect it to the main Comms server first (Disconnect, then connect to the main server\'s address).', 'var(--acc)'))
+        else parts.push(say('This machine\'s Comms is a separate server right now, with its own accounts and channels. Making it a backup replaces them with copies from the main server.'),
+          el('button', { class: 'b pri', disabled: !!sb.pending, onclick: async () => { if (!confirm('Make this machine\'s Comms a backup of ' + sb.primaryUrl + '? Its own accounts, groups and channels are replaced by the main server\'s.')) return; try { const r = await oapi('/comms/standby', 'POST', { on: true }); flash(err, 'Backup set up. The main server now has an account named ' + r.user + ' that the backup signs in with; leave it in place.', true); setTimeout(paint, 4000); paint() } catch (e) { flash(err, e.message) } } }, 'Make this server the backup'))
+        sbLast = parts; out.replaceChildren(...parts)
+      })()
+      return out
+    }
+    live.replaceChildren(({ overview, channels: channelsView, groups: groupsView, people: peopleView, accounts: accountsView, standby: standbyView })[commsTab]())
   }
 
   const load = async () => {

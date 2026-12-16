@@ -104,6 +104,7 @@ async function setup(opts = {}) {
     spawn: fakeSpawn, ffmpeg: 'ffmpeg-test', thumbDir: path.join(dataDir, 'thumbs'),
     port: 0, adminPassword: 'adminpw', secret: 'a'.repeat(32), directoryUrl: `http://127.0.0.1:${dp}`, directoryKey: 'k',
     mediamtxApi: `http://127.0.0.1:${mp}`, mediamtxWebrtc: `http://127.0.0.1:${wp}`, relaySrt: '127.0.0.1:8895', relayLatencyMs: 150, dataDir, updatesDir: path.join(dataDir, 'updates'), recorderUrl: `http://127.0.0.1:${rp || 1}`, recorderToken: opts.recorder ? 'rtok' : '',
+    ...(opts.portal || {}),
   })
   const port = await listen(server)
   const base = `http://127.0.0.1:${port}`
@@ -810,7 +811,7 @@ function fakeComms(opts = {}) {
       if (kind === 'kick') { st.kicked.push(id); return send(200, { ok: true }) }
       if (kind === 'users' && req.method === 'POST') {
         if (st.users.some(u => u.username === body.username)) return send(409, { error: 'That username is taken' })
-        const u = { id: 'u_' + (++st.seq), username: body.username, name: body.name || body.username, admin: false, groups: body.groups || [], overrides: {}, disabled: false, password: body.password }
+        const u = { id: 'u_' + (++st.seq), username: body.username, name: body.name || body.username, admin: !!body.admin, groups: body.groups || [], overrides: {}, disabled: false, password: body.password }
         st.users.push(u); return send(201, u)
       }
       if (kind === 'users' && req.method === 'PUT') { const u = st.users.find(x => x.id === id); if (!u) return send(404, { error: 'No such user' }); Object.assign(u, body); return send(200, u) }
@@ -853,6 +854,41 @@ test('comms: connect checks the sign-in, keeps the password sealed, and never sh
     assert.equal((await post(t, '/portal/api/owner/comms/disconnect')).status, 200)
     assert.equal((await t.call('/portal/api/owner/comms/state')).status, 409)
   } finally { await t.close(); srv.close() }
+})
+
+test('comms backup server: refuses to back up itself, sets up a standby account and hands the helper only what it needs', async () => {
+  const health = { ok: true, peers: 0 }
+  const hs = http.createServer((q, r) => { r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify(health)) }), hp = await listen(hs)
+  let self = true
+  const t = await setup({ portal: { localComms: `http://127.0.0.1:${hp}`, isSelf: () => self } })
+  const fc = fakeComms(), srv = http.createServer(fc.handler), port = await listen(srv)
+  try {
+    await adminLogin(t); await ownerLogin(t); await connectComms(t, `http://127.0.0.1:${port}/comms`)
+    let sb = (await t.call('/portal/api/owner/comms/standby')).body
+    assert.deepEqual([sb.local.ok, sb.self, sb.pending], [true, true, ''])
+    assert.equal((await post(t, '/portal/api/owner/comms/standby', { on: true })).status, 400, 'never a backup of itself')
+
+    self = false
+    const r = await post(t, '/portal/api/owner/comms/standby', { on: true })
+    assert.equal(r.status, 200)
+    const acct = fc.st.users.find(u => u.username === r.body.user)
+    assert.ok(acct && acct.admin && /^standby-/.test(acct.username))
+    const j = JSON.parse(fs.readFileSync(path.join(t.ctlDir, 'standby.json'), 'utf8'))
+    assert.deepEqual(Object.keys(j).sort(), ['password', 'pem', 'url', 'user'])
+    assert.equal(j.url, `http://127.0.0.1:${port}/comms`); assert.equal(j.user, acct.username); assert.match(j.password, /^[a-f0-9]{48}$/)
+    assert.equal(acct.password, j.password)
+    assert.equal(fs.readFileSync(path.join(t.ctlDir, 'request'), 'utf8'), 'comms-standby\n')
+    assert.equal((await t.call('/portal/api/owner/comms/standby')).body.pending, 'comms-standby')
+
+    // again: the same account gets a fresh password, no second account
+    await post(t, '/portal/api/owner/comms/standby', { on: true })
+    assert.equal(fc.st.users.filter(u => u.username === acct.username).length, 1)
+    assert.notEqual(JSON.parse(fs.readFileSync(path.join(t.ctlDir, 'standby.json'), 'utf8')).password, j.password)
+
+    assert.equal((await post(t, '/portal/api/owner/comms/standby', { on: false })).status, 200)
+    assert.equal(fs.readFileSync(path.join(t.ctlDir, 'request'), 'utf8'), 'comms-standby-off\n')
+    assert.ok(t.admin.auditList().some(e => e.action === 'comms.standby.on'))
+  } finally { await t.close(); srv.close(); hs.close() }
 })
 
 test('comms: kick, group and permission changes pass through, and only the allowed user fields', async () => {
