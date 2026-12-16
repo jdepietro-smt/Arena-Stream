@@ -91,12 +91,13 @@ export function createServer(
   const peers = new Map()
 
   // Music channels are separate SFU tracks, so the mesh cannot carry them: hide them there.
-  const visibleChannels = perms => dir.channels
+  const visibleChannels = (perms, gateway = false) => dir.channels
     .filter(c => perms[c.id] && (sfu || !c.music))
     // The stream URL stays on the server (it may carry credentials); clients only learn that one exists.
-    // The apps show the channel's app name (its label) where the admin set one; the admin's name rides along as adminName.
+    // The Comms apps show the channel's app name (its label) where the admin set one; the admin's name rides along as
+    // adminName. The gateway keeps the full channel name, which is what the broadcast comms side knows it by.
     .map(({ source, label, ...c }) => ({
-      ...c, ...(label ? { name: label, adminName: c.name } : {}), ...(source ? { stream: true } : {}), canTalk: perms[c.id].talk, canListen: perms[c.id].listen,
+      ...c, ...(label && !gateway ? { name: label, adminName: c.name } : {}), ...(source ? { stream: true } : {}), canTalk: perms[c.id].talk, canListen: perms[c.id].listen,
       canMusic: !!sfu && mayStartMusic(perms, c.id),
     }))
   // Stage-announce channels cannot be switched off by the people allowed to hear them.
@@ -266,7 +267,7 @@ export function createServer(
       p.user = user
       p.title = titleOf(user)
       p.perms = dir.effective(user)
-      const chans = visibleChannels(p.perms)
+      const chans = visibleChannels(p.perms, !!p.user.gateway)
       const json = JSON.stringify(chans)
       if (json !== p.chansJson) {
         p.chansJson = json
@@ -439,7 +440,7 @@ export function createServer(
       }
 
       const perms = dir.effective(user)
-      const chans = visibleChannels(perms)
+      const chans = visibleChannels(perms, !!user.gateway)
       me = {
         id: randomUUID(), ws, user, title: titleOf(user), perms, talk: [], alive: true,
         listen: chans.filter(c => c.canListen).map(c => c.id),

@@ -300,7 +300,7 @@ function channelDialog(c) {
   f.music.onchange = sync; f.withMusic.onchange = sync; f.ifb.onchange = sync; f.announce.onchange = sync; f.duckMusic.onchange = sync; sync()
   modal(isNew ? 'Add channel' : 'Edit ' + c.name, h('div', { style: 'display:flex;flex-direction:column;gap:14px' },
     h('div', { class: 'row2' }, h('label', {}, 'Name', f.name), h('label', {}, 'Colour', f.color)),
-    h('label', {}, 'Name in the comms app (what people see on the key; leave empty to show the name)', f.label),
+    h('label', {}, 'Name in the comms app (what people see on the key; the gateway keeps the full name; leave empty to show the name)', f.label),
     withMusicRow,
     h('label', { class: 'check' }, f.music, '♪ Music-only channel: no talking, just music a player (e.g. the A1) sends; Music (or Talk) = may send it, Listen = hears it'),
     sourceRow, ifbRow, announceRow, duckMusicRow, duckLabel, !isNew && (c.music || c.withMusic) && serverPlayerBox(c)),

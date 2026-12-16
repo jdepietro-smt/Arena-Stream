@@ -597,6 +597,8 @@ test('gateway app joins with no account, even where accounts are required, and s
   assert.equal(withProg.channels.find(c => c.id === prog.id)?.canMusic, true, 'a gateway may send music (stereo) on a music-capable channel')
   assert.ok(!withProg.channels.find(c => c.id === ch.id)?.canMusic, 'but not on a plain channel')
   assert.equal(ok.me.name, 'Gateway')
+  srv.directory.updateChannel(ch.id, { label: 'PROD' })
+  assert.equal((await join({ gateway: true })).channels.find(c => c.id === ch.id).name, 'Production', 'the gateway keeps the full name, not the app name')
   assert.equal((await join({ gateway: true, name: 'Truck A' })).me.name, 'Truck A', 'a gateway can be named')
   const gw = await client(port)
   gw.send({ type: 'join', gateway: true, name: 'Before' })

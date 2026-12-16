@@ -885,7 +885,7 @@ async function commsSection(box) {
       }
       // What the Comms apps show on the channel's key. Empty = the channel name. Saved on Enter or when the box loses focus.
       const labelCell = c => {
-        const inp = el('input', { value: c.label || '', placeholder: c.name, maxlength: 24, title: 'Name shown on the key in the Comms app. Leave empty to show the channel name.', style: 'width:140px' })
+        const inp = el('input', { value: c.label || '', placeholder: c.name, maxlength: 24, title: 'Name shown on the key in the Comms app. The gateway keeps the full channel name. Leave empty to show the channel name.', style: 'width:140px' })
         const save = async () => {
           const v = inp.value.trim()
           if (v === (c.label || '')) { busy = false; return }
