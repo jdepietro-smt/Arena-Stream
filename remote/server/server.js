@@ -19,7 +19,12 @@ const SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex')
 export const hostAuthMessage = nonce => Buffer.from(`arena-remote-host-auth|${nonce}`)
 export const publicKeyFromRaw = b64 => createPublicKey({ key: Buffer.concat([SPKI_PREFIX, Buffer.from(b64, 'base64')]), format: 'der', type: 'spki' })
 
-export function createRemoteServer({ store, secret = randomBytes(32), ice = {}, tls, log = console.log } = {}) {
+// With `portal` ({ check(username, password, ip), user(username) }), people sign in with their Arena Portal account and
+// need its Remote access permission; check() resolves to the account ({ username, remote }) or null for a wrong password,
+// and throws when the Portal cannot be reached. Local accounts (add-user) then only work while the Portal is down.
+const RECHECK_MS = 60_000
+
+export function createRemoteServer({ store, secret = randomBytes(32), ice = {}, tls, log = console.log, portal = null, recheckMs = RECHECK_MS } = {}) {
   const sign = p => createHmac('sha256', secret).update(p).digest('base64url')
   const fails = new Map()
   const hosts = new Map() // hostId -> { ws, name }
@@ -29,28 +34,64 @@ export function createRemoteServer({ store, secret = randomBytes(32), ice = {}, 
     const p = Buffer.from(JSON.stringify({ u: user, e: Date.now() + TOKEN_TTL_MS })).toString('base64url')
     return `${p}.${sign(p)}`
   }
-  const userForToken = token => {
+  // Portal accounts are re-checked at most once a minute, so removing someone or their Remote access permission
+  // takes effect within a minute. While the Portal cannot be reached, the last answer (or the token) stands.
+  const seen = new Map() // lower-case name -> { at, info }
+  async function portalAllows(name) {
+    const k = String(name).toLowerCase(), hit = seen.get(k)
+    if (hit && Date.now() - hit.at < recheckMs) return hit.info.active !== false && !!hit.info.remote
+    try {
+      const info = await portal.user(name)
+      seen.set(k, { at: Date.now(), info: info ?? { active: false } })
+      return !!info && info.active !== false && !!info.remote
+    } catch { return hit ? hit.info.active !== false && !!hit.info.remote : true }
+  }
+  const userForToken = async token => {
     const [p, s] = String(token ?? '').split('.')
     if (!p || !s) return null
     const a = Buffer.from(sign(p)), b = Buffer.from(s)
     if (a.length !== b.length || !timingSafeEqual(a, b)) return null
-    try {
-      const d = JSON.parse(Buffer.from(p, 'base64url').toString())
-      const u = store.user(d.u)
-      return d.e > Date.now() && u && !u.disabled ? u : null
-    } catch { return null }
+    let d
+    try { d = JSON.parse(Buffer.from(p, 'base64url').toString()) } catch { return null }
+    if (!(d.e > Date.now())) return null
+    if (d.p) return portal && (await portalAllows(d.u)) ? { name: d.u } : null
+    const u = store.user(d.u)
+    return u && !u.disabled ? u : null
   }
+  const issuePortalToken = user => {
+    const p = Buffer.from(JSON.stringify({ u: user, e: Date.now() + TOKEN_TTL_MS, p: 1 })).toString('base64url')
+    return `${p}.${sign(p)}`
+  }
+  // A host keeps working only while its owner may use Remote (a local owner, or a Portal account with the permission).
+  const localOk = owner => { const u = store.user(owner); return !!u && !u.disabled }
+  const ownerAllowed = async owner => (portal ? (await portalAllows(owner)) || localOk(owner) : localOk(owner))
 
   async function login(name, password, key) {
     const f = fails.get(key)
     if (f && f.until > Date.now()) return { status: 429, error: 'Too many attempts — wait a minute' }
-    const u = store.user(name)
-    const ok = u ? await verifyPassword(String(password ?? ''), u.hash) : (await verifyPassword('x', 'scrypt$AAAA$AAAA'), false)
-    if (!u || !ok || u.disabled) {
+    const fail = () => {
       const n = (f && f.until <= Date.now() && f.n < MAX_FAILS ? f.n : 0) + 1
       fails.set(key, { n, until: n >= MAX_FAILS ? Date.now() + LOCK_MS : 0 })
       return { status: 401, error: 'Wrong username or password' }
     }
+    if (portal) {
+      let info
+      try { info = await portal.check(String(name ?? ''), String(password ?? ''), key) } catch (e) {
+        if (e && e.tooMany) return { status: 429, error: 'Too many attempts — wait a minute' }
+        info = undefined // unreachable: local accounts below
+        log(`portal unreachable (${e?.message ?? e}); trying local accounts`)
+      }
+      if (info === null) return fail()
+      if (info) {
+        if (!info.remote) return { status: 403, error: 'Your Portal account does not have Remote access. Ask a Portal admin for it.' }
+        fails.delete(key)
+        seen.set(info.username.toLowerCase(), { at: Date.now(), info: { active: true, ...info } })
+        return { status: 200, token: issuePortalToken(info.username), user: info.username }
+      }
+    }
+    const u = store.user(name)
+    const ok = u ? await verifyPassword(String(password ?? ''), u.hash) : (await verifyPassword('x', 'scrypt$AAAA$AAAA'), false)
+    if (!u || !ok || u.disabled) return fail()
     fails.delete(key)
     return { status: 200, token: issueToken(u.name), user: u.name }
   }
@@ -77,11 +118,14 @@ export function createRemoteServer({ store, secret = randomBytes(32), ice = {}, 
     try {
       if (req.method === 'POST' && req.url === '/api/login') {
         const b = await readBody(req)
-        const r = await login(b.username, b.password, req.socket.remoteAddress)
+        // Behind the local nginx, the person's own address is in X-Forwarded-For (only trusted from this machine).
+        const peer = req.socket.remoteAddress ?? ''
+        const fwd = /^(127\.|::1$|::ffff:127\.)/.test(peer) ? String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() : ''
+        const r = await login(b.username, b.password, fwd || peer)
         return json(res, r.status, r.error ? { error: r.error } : { token: r.token, user: r.user })
       }
       if (req.method === 'POST' && req.url === '/api/enroll-code') {
-        const u = userForToken((req.headers.authorization ?? '').replace(/^Bearer /, ''))
+        const u = await userForToken((req.headers.authorization ?? '').replace(/^Bearer /, ''))
         if (!u) return json(res, 401, { error: 'Not signed in' })
         return json(res, 200, { code: store.newEnrollCode(u.name) })
       }
@@ -112,15 +156,17 @@ export function createRemoteServer({ store, secret = randomBytes(32), ice = {}, 
     const authTimer = setTimeout(() => ws.close(), 10_000)
     if (role === 'host') send(ws, { t: 'challenge', nonce })
 
-    ws.on('message', raw => {
+    let busy = Promise.resolve() // messages are handled one at a time, in order (auth may wait for the Portal)
+    ws.on('message', raw => { busy = busy.then(() => onMessage(raw)).catch(() => ws.close()) })
+    const onMessage = async raw => {
       let m
       try { m = JSON.parse(raw) } catch { return ws.close() }
 
       if (!me) {
         if (role === 'viewer' && m.t === 'auth') {
-          const u = userForToken(m.token)
+          const u = await userForToken(m.token)
           if (!u) return send(ws, { t: 'error', error: 'auth' }), ws.close()
-          me = { user: u.name }
+          me = { user: u.name, token: m.token }
           clearTimeout(authTimer)
           return send(ws, { t: 'ready', user: u.name, ice: iceServers(u.name) })
         }
@@ -133,6 +179,7 @@ export function createRemoteServer({ store, secret = randomBytes(32), ice = {}, 
           const h = store.host(m.hostId)
           let ok = false
           try { ok = !!h && hostIdForKey(h.pubKey) === m.hostId && verify(null, hostAuthMessage(nonce), publicKeyFromRaw(h.pubKey), Buffer.from(m.sig, 'base64')) } catch {}
+          if (ok && !(await ownerAllowed(h.owner))) ok = false
           if (!ok) return send(ws, { t: 'error', error: 'auth' }), ws.close()
           me = { hostId: m.hostId, owner: h.owner }
           clearTimeout(authTimer)
@@ -148,6 +195,7 @@ export function createRemoteServer({ store, secret = randomBytes(32), ice = {}, 
           return send(ws, { t: 'hosts', hosts: store.hostsOf(me.user).map(h => ({ id: h.id, name: h.name, pubKey: h.pubKey, online: hosts.has(h.id) })) })
         }
         if (m.t === 'connect') {
+          if (!(await userForToken(me.token))) return send(ws, { t: 'error', error: 'auth' }), ws.close()
           const h = store.host(m.hostId)
           const live = hosts.get(m.hostId)
           if (!h || h.owner !== me.user || !live) return send(ws, { t: 'error', error: 'unavailable' })
@@ -167,7 +215,7 @@ export function createRemoteServer({ store, secret = randomBytes(32), ice = {}, 
         if (JSON.stringify(m.data ?? '').length > 32_000) return
         return send(ws === s.viewer ? s.host : s.viewer, { t: 'signal', sessionId: m.sessionId, data: m.data })
       }
-    })
+    }
 
     ws.on('close', () => {
       clearTimeout(authTimer)
@@ -200,8 +248,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const tls = process.env.REMOTE_TLS_CERT ? { cert: readFileSync(process.env.REMOTE_TLS_CERT), key: readFileSync(process.env.REMOTE_TLS_KEY) } : undefined
     const turn = process.env.REMOTE_TURN_URLS ? { urls: process.env.REMOTE_TURN_URLS.split(','), secret: process.env.REMOTE_TURN_SECRET } : undefined
     const secret = process.env.REMOTE_SECRET ? Buffer.from(process.env.REMOTE_SECRET) : undefined
-    const srv = createRemoteServer({ store, tls, secret, ice: { turn } })
+    // Portal accounts: REMOTE_PORTAL_KEY (the Portal's PORTAL_LOCAL_APP_KEY, or a key from pairing) and the Portal's address.
+    const pkey = process.env.REMOTE_PORTAL_KEY
+    const purl = (process.env.REMOTE_PORTAL_URL ?? 'http://127.0.0.1:8910').replace(/\/$/, '')
+    const call = async (path, body) => {
+      const r = await fetch(`${purl}/portal/api/apps/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-app-key': pkey }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) })
+      const j = await r.json().catch(() => ({}))
+      if (r.status === 429) throw Object.assign(new Error('too many'), { tooMany: true })
+      if (r.status >= 500 || r.status === 404 || (r.status === 401 && /app key/.test(j.error ?? ''))) throw new Error(j.error ?? `HTTP ${r.status}`)
+      return { status: r.status, body: j }
+    }
+    const portal = pkey ? {
+      check: async (username, password, ip) => { const r = await call('check', { username, password, ip }); return r.status === 200 ? r.body : null },
+      user: async username => (await call('user', { username })).body,
+    } : null
+    const srv = createRemoteServer({ store, tls, secret, ice: { turn }, portal })
     const port = await srv.listen(Number(process.env.REMOTE_PORT ?? 8950), process.env.REMOTE_HOST ?? '0.0.0.0')
-    console.log(`Arena Remote server on ${tls ? 'wss/https' : 'ws/http (put TLS in front for anything beyond a trusted LAN)'} :${port}`)
+    console.log(`Arena Remote server on ${tls ? 'wss/https' : 'ws/http (put TLS in front for anything beyond a trusted LAN)'} :${port}${portal ? `, Portal accounts via ${purl}` : ''}`)
   }
 }

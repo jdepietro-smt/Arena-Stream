@@ -63,7 +63,8 @@ function loadConfig(env = process.env) {
     scheduleEverySec: parseInt(env.PORTAL_SCHEDULE_SEC || '10', 10),   // how often schedules are checked (0 = off)
     monitorEverySec: parseInt(env.PORTAL_MONITOR_SEC || '5', 10),   // how often the system is checked for alerts (0 = off)
     localComms: viaAgent('comms', env.PORTAL_LOCAL_COMMS, 'http://127.0.0.1:8900'), // the media server's own Comms server, if any
-    ctlDir: env.PORTAL_CTL_DIR || '',                               // where restart requests are left for the root helper
+    ctlDir: env.PORTAL_CTL_DIR || '',
+    localAppKey: env.PORTAL_LOCAL_APP_KEY || '',                     // the Arena Remote server on this same machine signs people in with this                               // where restart requests are left for the root helper
   }
 }
 
@@ -291,6 +292,8 @@ function createPortal(cfg) {
       const sess = auth.sign(`admin|${Date.now() + SESSION_SEC * 1000}|${admin.epoch}|${who}|${u2 ? u2.ver : ''}`, cfg.secret)
       return send(res, 200, { ok: true }, { 'Set-Cookie': auth.cookie('arena_portal', sess, { maxAgeSec: SESSION_SEC, secure: secure(req) }) })
     }
+    // Apps that sign people in with portal accounts (ArenaHub, Arena Remote). They hold a key from pairing.
+    if (p.startsWith('/portal/api/apps/') && m === 'POST') return appsApi(req, res, p.slice('/portal/api/apps/'.length))
     if (p === '/portal/api/logout' && m === 'POST') {
       res.setHeader('Set-Cookie', [auth.cookie('arena_portal', '', { maxAgeSec: 0, secure: secure(req) }), auth.cookie('arena_owner', '', { maxAgeSec: 0, secure: secure(req) })])
       return send(res, 200, { ok: true })
@@ -712,6 +715,55 @@ function createPortal(cfg) {
   }
 
   const MIN_PW = 10
+  // ── apps ────────────────────────────────────────────────────────────────────────────────────────────
+  const sha = v => crypto.createHash('sha256').update(String(v)).digest('hex')
+  const appFor = req => {
+    const k = String(req.headers['x-app-key'] || '')
+    if (k.length < 32) return null
+    if (cfg.localAppKey && auth.safeEqual(sha(k), sha(cfg.localAppKey))) return { id: 'local-remote', name: 'Arena Remote (this server)' }
+    const h = sha(k)
+    for (const [id, a] of Object.entries(admin.apps)) if (auth.safeEqual(h, a.keyHash)) return { id, ...a }
+    return null
+  }
+  const appLoginOk = auth.throttle(10, 60000)
+  const appPairOk = auth.throttle(5, 60000)
+  const appView = u => { const pl = permsLib.permsOf(u); return { username: u.username, name: u.name || '', email: u.email || '', perms: pl, hubRole: permsLib.hubRole(pl), remote: pl.includes('remote.use') } }
+  async function appsApi(req, res, sub) {
+    if (sub === 'pair') {
+      if (!appPairOk(clientIp(req))) return send(res, 429, { error: 'too many attempts, wait a minute' })
+      const b = await readJson(req) || {}
+      const h = sha(String(b.code || '').toLowerCase().replace(/[^a-z0-9]/g, ''))
+      const codes = admin.appCodes, c = codes[h]
+      const live = Object.fromEntries(Object.entries(codes).filter(([k, v]) => v.expires > Date.now() && k !== h))
+      if (!c || !(c.expires > Date.now())) { admin.setAppCodes(live); return send(res, 403, { error: 'that pairing code is wrong or has expired; make a new one in the portal' }) }
+      admin.setAppCodes(live)
+      const key = crypto.randomBytes(32).toString('hex'), id = auth.newId(10)
+      admin.setApps({ ...admin.apps, [id]: { name: c.name, keyHash: sha(key), createdAt: Date.now(), lastUsed: 0 } })
+      admin.audit('owner', 'app.pair', `${c.name} (${id}) from ${clientIp(req)}`, clientIp(req))
+      return send(res, 200, { key, id, name: c.name })
+    }
+    const app = appFor(req)
+    if (!app) return send(res, 401, { error: 'unknown app key; pair the app with the portal again' })
+    if (app.id !== 'local-remote' && Date.now() - (app.lastUsed || 0) > 3600e3) { const all = admin.apps; if (all[app.id]) { all[app.id].lastUsed = Date.now(); admin.setApps(all) } }
+    const b = await readJson(req) || {}
+    const name = String(b.username || '').trim()
+    // The person's own address, as the app saw it, for the throttle and the log.
+    const who = String(b.ip || '').slice(0, 64) || clientIp(req)
+    if (sub === 'check') {
+      if (!appLoginOk(app.id + '|' + who + '|' + name.toLowerCase())) return send(res, 429, { error: 'too many attempts, wait a minute' })
+      const u = name ? admin.user(name) : null
+      const ok = auth.checkPassword(String(b.password || ''), u ? u.pwHash : DUMMY_HASH) && !!u
+      if (!ok) { admin.audit(name || '?', 'login.fail', 'via ' + app.name, who); return send(res, 401, { error: 'wrong username or password' }) }
+      admin.audit(u.username, 'login', 'via ' + app.name, who)
+      return send(res, 200, appView(u))
+    }
+    if (sub === 'user') {
+      const u = name ? admin.user(name) : null
+      return send(res, 200, u ? { active: true, ...appView(u) } : { active: false, username: name })
+    }
+    return send(res, 404, { error: 'not found' })
+  }
+
   async function ownerApi(req, res, p, m) {
     const ip = clientIp(req)
     const sub = p.slice('/portal/api/owner/'.length)
@@ -831,6 +883,32 @@ function createPortal(cfg) {
       admin.setPerms(u.username, plist)
       admin.audit(actor(req), 'account.user.perms', `${u.username}: ${permsLib.presetOf(plist)} (${plist.join(', ') || 'nothing'})${before.join() === plist.join() ? '' : ''}`, ip)
       return send(res, 200, { ok: true, users: admin.users() })
+    }
+    if (sub === 'apps' && m === 'GET') {
+      const list = Object.entries(admin.apps).map(([id, a]) => ({ id, name: a.name, createdAt: a.createdAt, lastUsed: a.lastUsed || 0 }))
+      if (cfg.localAppKey) list.unshift({ id: 'local-remote', name: 'Arena Remote (this server)', builtIn: true })
+      return send(res, 200, { apps: list })
+    }
+    if (sub === 'apps' && m === 'POST') {
+      const b = await readJson(req) || {}
+      const name = String(b.name || '').trim().slice(0, 60)
+      if (!name) return send(res, 400, { error: 'give the app a name, for example ArenaHub Hillsboro' })
+      const raw = crypto.randomBytes(16).toString('base64').toLowerCase().replace(/[^abcdefghjkmnpqrstuvwxyz23456789]/g, '').slice(0, 12)
+      if (raw.length < 12) return send(res, 500, { error: 'try again' })
+      const codes = Object.fromEntries(Object.entries(admin.appCodes).filter(([, v]) => v.expires > Date.now()))
+      codes[sha(raw)] = { name, expires: Date.now() + 3600e3 }
+      admin.setAppCodes(codes)
+      admin.audit(actor(req), 'app.code', name, ip)
+      return send(res, 200, { code: raw.slice(0, 4) + '-' + raw.slice(4, 8) + '-' + raw.slice(8), expiresInMin: 60, portal: publicBase() || ('https://' + (req.headers.host || '')) })
+    }
+    let am
+    if ((am = sub.match(/^apps\/([A-Za-z0-9_-]+)$/)) && m === 'DELETE') {
+      const all = admin.apps
+      if (!all[am[1]]) return send(res, 404, { error: 'no such app' })
+      const n = all[am[1]].name
+      delete all[am[1]]; admin.setApps(all)
+      admin.audit(actor(req), 'app.remove', n, ip)
+      return send(res, 200, { ok: true })
     }
     if (sub === 'users/shared-login' && m === 'POST') {
       const b = await readJson(req)

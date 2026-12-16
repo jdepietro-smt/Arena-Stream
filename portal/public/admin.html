@@ -439,6 +439,33 @@ function importCard(done) {
     url, user, pw, go, err)
 }
 
+// Other apps (ArenaHub, Arena Remote) that sign people in with these accounts, and pairing a new one.
+async function appsCard() {
+  const card = el('div', { class: 'card', style: 'max-width:420px;margin:0' })
+  const err = msgBox()
+  const draw = async () => {
+    const { apps } = await oapi('/apps')
+    const name = el('input', { type: 'text', placeholder: 'App name, e.g. ArenaHub Hillsboro', autocomplete: 'off' })
+    const out = el('div')
+    const add = el('button', { class: 'b', onclick: async () => {
+      try {
+        const r = await oapi('/apps', 'POST', { name: name.value })
+        const host = r.portal.replace(/^https?:\/\//, '')
+        out.replaceChildren(el('div', { class: 'hint', style: 'color:var(--text);margin:4px 0 0' }, 'Pairing code (one use, one hour): ', el('b', { style: 'font-size:15px;letter-spacing:.08em' }, r.code)),
+          el('div', { class: 'hint', style: 'margin:4px 0 0' }, 'On the ArenaHub server, type in its console:'),
+          el('code', { style: 'display:block;padding:6px 8px;background:var(--bg);border-radius:6px;user-select:all' }, 'cd /opt/arena; git pull; bash use-portal.sh ' + host + ' ' + r.code))
+      } catch (e) { flash(err, e.message) }
+    } }, 'Make a pairing code')
+    card.replaceChildren(el('h2', {}, 'Apps that use these accounts'),
+      el('div', { class: 'hint' }, 'ArenaHub and Arena Remote sign people in with the accounts above, and follow their ArenaHub and Remote permissions. Removing an app here stops its sign-ins at once.'),
+      apps.length ? el('table', { style: 'min-width:0' }, el('tbody', {}, apps.map(a => el('tr', {}, el('td', {}, a.name, el('div', { class: 'hint', style: 'margin:0' }, a.builtIn ? 'Built in' : a.lastUsed ? 'Last sign-in ' + fmtTime(a.lastUsed) : 'Paired ' + fmtTime(a.createdAt))),
+        el('td', {}, a.builtIn ? null : el('button', { class: 'b', onclick: async () => { if (!confirm('Remove ' + a.name + '? Nobody can sign in to it with a portal account until it is paired again.')) return; try { await oapi('/apps/' + a.id, 'DELETE'); draw() } catch (e) { flash(err, e.message) } } }, 'Remove')))))) : el('div', { class: 'hint' }, 'None yet.'),
+      name, add, out, err)
+  }
+  await draw()
+  return card
+}
+
 async function usersCard() {
   const card = el('div', { class: 'card', style: 'max-width:760px;margin:0' })
   const m = msgBox()
@@ -493,7 +520,7 @@ async function accountSection(box) {
   const uc = await usersCard()
   box.replaceChildren(
     el('div', { class: 'row', style: 'align-items:flex-start;flex-wrap:wrap;gap:16px' },
-      uc, importCard(() => uc._draw && uc._draw()),
+      uc, importCard(() => uc._draw && uc._draw()), await appsCard(),
       mkForm('admin', 'Shared portal password', 'The one password everyone can use if shared sign-in is on. Changing it signs everyone out, this browser included.'),
       mkForm('owner', 'Owner password', owner.viaAccount ? 'Only needed to open this area from the shared password or a plain user account. Changing it signs everyone out.' : 'Protects this Admin area. Changing it signs everyone out.'),
       el('div', { class: 'card', style: 'max-width:420px;margin:0' }, el('h2', {}, 'Sessions'), el('div', { class: 'hint' }, 'Signs out every browser that is logged in to the portal, including this one.'),
@@ -1174,7 +1201,9 @@ async function commsPage() {
 }
 function remotePage() {
   $app.replaceChildren(...shell(el('div', { class: 'card', style: 'max-width:620px;margin:0' }, el('h2', {}, 'Remote access'),
-    el('div', { class: 'hint' }, 'Reserved for remote access features. Nothing is here yet.'))))
+    el('div', { class: 'hint' }, 'Reach your computers with the Arena Remote app. On its sign-in screen use this server and your portal username and password:'),
+    el('code', { style: 'display:block;padding:8px 10px;background:var(--bg);border-radius:6px;user-select:all;font-size:14px' }, location.origin),
+    el('div', { class: 'hint' }, 'On the computer you want to reach, sign in the same way and choose Share this computer. Each person sees only the computers they shared themselves.'))))
 }
 // Used when the owner area locks while one of its pages is open.
 const ownerAreaRender = () => tab === 'admin' ? adminRender() : refresh()

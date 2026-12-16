@@ -132,6 +132,12 @@ function openAdmin(dir) {
       if (added.length) flush()
       return { added, skipped }
     },
+    // Apps that sign people in with these accounts (ArenaHub, Arena Remote): { id: { name, keyHash, createdAt, lastUsed } },
+    // and the one-time codes that pair a new one: { hash: { name, expires } }. Only hashes are kept.
+    get apps() { return data.apps || {} },
+    setApps(a) { data.apps = a; flush() },
+    get appCodes() { return data.appCodes || {} },
+    setAppCodes(c) { data.appCodes = c; flush() },
     exportUsers: () => Object.values(data.users).map(u => ({ username: u.username, pwHash: u.pwHash, role: u.role || 'admin', ...(Array.isArray(u.perms) ? { perms: u.perms } : {}), name: u.name || '', email: u.email || '', createdAt: u.createdAt })),
     // The Comms connection (address, admin sign-in with the password sealed, pinned certificate), or null.
     get comms() { return data.comms },

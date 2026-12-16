@@ -89,3 +89,66 @@ test('enroll host, connect viewer, relay signaling, end session', async () => {
   assert.equal((await bad.next()).error, 'auth')
   await srv.close()
 })
+
+// A stand-in for the Arena Portal's app API.
+function fakePortal() {
+  const accounts = { 'p.user': { username: 'P.User', password: 'portal password 1', remote: true }, 'no.remote': { username: 'no.remote', password: 'portal password 2', remote: false } }
+  const p = {
+    down: false, calls: 0, accounts,
+    async check(username, password) { p.calls++; if (p.down) throw new Error('down'); const a = accounts[username.toLowerCase()]; return a && a.password === password ? { username: a.username, remote: a.remote } : null },
+    async user(username) { p.calls++; if (p.down) throw new Error('down'); const a = accounts[username.toLowerCase()]; return a ? { active: true, username: a.username, remote: a.remote } : { active: false } },
+  }
+  return p
+}
+
+test('portal accounts: sign in with the Portal password and its Remote access permission; changes reach signed-in people', async () => {
+  const portal = fakePortal()
+  const store = createStore(null)
+  await store.addUser('local.admin', 'local password 123')
+  const srv = createRemoteServer({ store, log: () => {}, portal, recheckMs: 0 })
+  const port = await srv.listen(0, '127.0.0.1')
+  const base = `127.0.0.1:${port}`
+  const post = (path, body, token) => fetch(`http://${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body ?? {}) }).then(async r => ({ status: r.status, body: await r.json() }))
+
+  assert.equal((await post('/api/login', { username: 'p.user', password: 'wrong' })).status, 401)
+  assert.equal((await post('/api/login', { username: 'no.remote', password: 'portal password 2' })).status, 403)
+  assert.equal((await post('/api/login', { username: 'local.admin', password: 'local password 123' })).status, 401, 'local accounts only while the Portal is down')
+  const ok = await post('/api/login', { username: 'p.user', password: 'portal password 1' })
+  assert.equal(ok.status, 200); assert.equal(ok.body.user, 'P.User')
+  const token = ok.body.token
+
+  // A host enrolled by a Portal user, and a viewer.
+  const { body: { code } } = await post('/api/enroll-code', {}, token)
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  let h = await client(`ws://${base}/host`)
+  await h.next()
+  h.send({ t: 'enroll', code, name: 'Truck PC', pubKey: rawPub(publicKey) })
+  const { hostId } = await h.next()
+  h.ws.close()
+  h = await client(`ws://${base}/host`)
+  const { nonce } = await h.next()
+  h.send({ t: 'hello', hostId, sig: sign(null, hostAuthMessage(nonce), privateKey).toString('base64') })
+  assert.equal((await h.next()).t, 'ready')
+  const v = await client(`ws://${base}/viewer`)
+  v.send({ t: 'auth', token })
+  assert.equal((await v.next()).t, 'ready')
+
+  // Taking the permission away: the next connect is refused, and so is the host when it reconnects.
+  portal.accounts['p.user'].remote = false
+  v.send({ t: 'connect', hostId })
+  assert.equal((await v.next()).error, 'auth')
+  assert.equal((await post('/api/enroll-code', {}, token)).status, 401)
+  const h2 = await client(`ws://${base}/host`)
+  const n2 = await h2.next()
+  h2.send({ t: 'hello', hostId, sig: sign(null, hostAuthMessage(n2.nonce), privateKey).toString('base64') })
+  assert.equal((await h2.next()).error, 'auth')
+
+  // The Portal down: a signed-in person's token still works, and local accounts can sign in.
+  portal.accounts['p.user'].remote = true
+  assert.equal((await post('/api/enroll-code', {}, token)).status, 200)
+  portal.down = true
+  assert.equal((await post('/api/enroll-code', {}, token)).status, 200)
+  assert.equal((await post('/api/login', { username: 'local.admin', password: 'local password 123' })).status, 200)
+  h.ws.close()
+  await srv.close()
+})

@@ -1319,7 +1319,7 @@ test('permissions: each account sees and changes only what it was given', async 
     const users = (await t.call('/portal/api/owner/users')).body
     const by = n => users.users.find(u => u.username === n)
     assert.deepEqual(by('ops.one').perms, ['video.view', 'video.decoders', 'admin.encoders'], 'unknown permissions dropped; route decoders brings watching')
-    assert.equal(by('viewer.one').access, 'viewer'); assert.equal(by('ops.one').access, 'custom')
+    assert.equal(by('viewer.one').access, 'custom'); assert.equal(by('ops.one').access, 'custom')
     assert.ok(users.permDefs.length >= 10 && users.presets.admin.length === users.permDefs.length)
 
     const as = async n => { t.resetCookie(); assert.equal((await signIn(t, n, n + '-password')).status, 200) }
@@ -1419,4 +1419,66 @@ test('accounts move between portals with their passwords; a replaced portal send
     assert.deepEqual([page.status, page.headers.get('location')], [302, 'https://178.156.246.225/portal/'])
     assert.equal((await old.call('/portal/?stay')).status, 200)
   } finally { await old.close(); await main.close() }
+})
+
+test('apps: a pairing code buys an app key once; the app checks passwords and permissions with it', async () => {
+  const t = await setup({ portal: { localAppKey: 'l'.repeat(40) } })
+  try {
+    await adminLogin(t); await ownerLogin(t)
+    await post(t, '/portal/api/owner/users', { username: 'hub.op', password: 'hub-op-password', perms: ['hub.operate', 'remote.use'], name: 'Hub Op' })
+    await post(t, '/portal/api/owner/users', { username: 'no.hub', password: 'no-hub-password', perms: ['video.view'] })
+    assert.equal((await post(t, '/portal/api/owner/apps', { name: '' })).status, 400)
+    const c = await post(t, '/portal/api/owner/apps', { name: 'ArenaHub Hillsboro' })
+    assert.equal(c.status, 200); assert.match(c.body.code, /^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$/)
+    const app = (p2, body, key) => t.call('/portal/api/apps/' + p2, { method: 'POST', body, useCookie: false, headers: key ? { 'X-App-Key': key } : {} })
+    assert.equal((await app('pair', { code: 'abcd-efgh-jkmn' })).status, 403)
+    const pr = await app('pair', { code: c.body.code.toUpperCase() })
+    assert.equal(pr.status, 200); assert.equal(pr.body.name, 'ArenaHub Hillsboro')
+    assert.equal((await app('pair', { code: c.body.code })).status, 403, 'one use')
+    const key = pr.body.key
+    assert.ok(!JSON.stringify(t.admin.apps).includes(key), 'only a hash of the key is kept')
+
+    assert.equal((await app('check', { username: 'hub.op', password: 'hub-op-password' })).status, 401, 'no key')
+    assert.equal((await app('check', { username: 'hub.op', password: 'hub-op-password' }, 'x'.repeat(64))).status, 401, 'wrong key')
+    assert.equal((await app('check', { username: 'hub.op', password: 'wrong-password', ip: '203.0.113.5' }, key)).status, 401)
+    const ok = await app('check', { username: 'HUB.op', password: 'hub-op-password', ip: '203.0.113.5' }, key)
+    assert.equal(ok.status, 200)
+    assert.deepEqual([ok.body.username, ok.body.name, ok.body.hubRole, ok.body.remote], ['hub.op', 'Hub Op', 'operator', true])
+    assert.equal((await app('check', { username: 'no.hub', password: 'no-hub-password' }, key)).body.hubRole, '', 'the app decides; the portal says what they may do')
+    assert.ok(t.admin.auditList().some(e => e.action === 'login' && e.who === 'hub.op' && e.detail === 'via ArenaHub Hillsboro' && e.ip === '203.0.113.5'))
+
+    assert.deepEqual((await app('user', { username: 'hub.op' }, key)).body.hubRole, 'operator')
+    await post(t, '/portal/api/owner/users/hub.op/perms', { perms: ['hub.admin'] })
+    assert.equal((await app('user', { username: 'hub.op' }, key)).body.hubRole, 'admin', 'a change shows at once')
+    await t.call('/portal/api/owner/users/hub.op', { method: 'DELETE' })
+    assert.equal((await app('user', { username: 'hub.op' }, key)).body.active, false)
+
+    // The Remote server on the same machine uses the built-in key; a removed app's key stops working.
+    assert.equal((await app('user', { username: 'no.hub' }, 'l'.repeat(40))).status, 200)
+    const list = (await t.call('/portal/api/owner/apps')).body.apps
+    assert.deepEqual(list.map(a => a.name), ['Arena Remote (this server)', 'ArenaHub Hillsboro'])
+    assert.equal((await t.call('/portal/api/owner/apps/' + pr.body.id, { method: 'DELETE' })).status, 200)
+    assert.equal((await app('user', { username: 'no.hub' }, key)).status, 401)
+
+    // Only account managers make codes.
+    await post(t, '/portal/api/owner/users', { username: 'enc.only', password: 'enc-only-password', perms: ['admin.encoders'] })
+    t.resetCookie(); await signIn(t, 'enc.only', 'enc-only-password')
+    assert.equal((await post(t, '/portal/api/owner/apps', { name: 'x' })).status, 403)
+  } finally { await t.close() }
+})
+
+test('permissions: an account that had everything keeps everything, including permissions added later', async () => {
+  const t = await setup()
+  try {
+    await adminLogin(t); await ownerLogin(t)
+    await post(t, '/portal/api/owner/users', { username: 'all.old', password: 'all-old-password', perms: ['video.view'] })
+    const raw = JSON.parse(fs.readFileSync(path.join(t.dataDir, 'admin.json'), 'utf8'))
+    raw.users['all.old'].perms = ['video.view', 'admin.accounts']; raw.users['all.old'].role = 'admin'   // saved as "everything" before ArenaHub existed
+    t.admin.importUsers([])
+    fs.writeFileSync(path.join(t.dataDir, 'admin.json'), JSON.stringify(raw))
+    const perms = require('../lib/perms')
+    assert.deepEqual(perms.permsOf(raw.users['all.old']), perms.ALL)
+    assert.deepEqual(perms.clean(['hub.admin']), ['hub.view', 'hub.admin'])
+    assert.equal(perms.hubRole(['hub.view']), 'viewer')
+  } finally { await t.close() }
 })

@@ -136,6 +136,7 @@ server {
     ssl_certificate $TLS_CERT;
     ssl_certificate_key $TLS_KEY;
     include /etc/nginx/snippets/arena-portal.conf;
+    include /etc/nginx/snippets/arena-remote*.conf;
     location = / { return 302 /portal/; }
     location / { return 404; }
 }
@@ -146,6 +147,10 @@ nginx -t
 systemctl enable nginx >/dev/null 2>&1
 systemctl restart nginx
 
+step "Arena Remote server"
+# Remote access sign-in and connection setup, on this same server, with Portal accounts.
+bash "$REPO/remote/server/deploy/install.sh" || echo "WARNING: the Arena Remote server did not install (see above); the Portal itself is fine"
+
 step "Self-test"
 code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 "https://127.0.0.1/portal/" || true)"
 echo "portal over https: HTTP $code"
@@ -155,3 +160,4 @@ echo "  Portal:  https://$IP/portal/"
 [ -n "$NEW_OWNER" ] && echo "  Owner password (unlocks Admin):                     $NEW_OWNER"
 [ -z "$NEW_PW$NEW_OWNER" ] && echo "  Passwords unchanged."
 echo "  Next: on each media server run  bash agent/deploy/install.sh  and pair it in Admin > Server health."
+echo "  Arena Remote app: sign in with server https://$IP and a Portal account that has Remote access."

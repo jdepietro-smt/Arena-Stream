@@ -9,7 +9,10 @@ const PERMS = [
   ['video.recordings',  'Video',    'Recordings',                           'Play recordings, cut, download and delete clips'],
   ['video.decoders',    'Video',    'Route decoders',                       'See decoders and choose what each one plays'],
   ['comms.admin',       'Comms',    'Run Comms',                            'Channels, groups, Comms users, all-call and the backup server'],
-  ['remote.use',        'Remote',   'Remote access',                        'The Remote access section'],
+  ['remote.use',        'Remote',   'Remote access',                        'Sign in to the Arena Remote app, share and reach their own computers'],
+  ['hub.view',          'ArenaHub', 'Use ArenaHub',                         'Sign in to ArenaHub and watch (its viewer role)'],
+  ['hub.operate',       'ArenaHub', 'Operate ArenaHub',                     'Recordings, routes and streams in ArenaHub (its operator role)'],
+  ['hub.admin',         'ArenaHub', 'Run ArenaHub',                         'Everything in ArenaHub, its settings included (its admin role)'],
   ['admin.encoders',    'Admin',    'Encoder control and schedules',        'Start and stop encoders, change their settings, schedules'],
   ['admin.settings',    'Admin',    'Settings and monitoring',              'Portal settings, alerts and monitoring'],
   ['admin.updates',     'Admin',    'Software updates',                     'Publish, roll out and roll back app versions'],
@@ -22,8 +25,8 @@ const ALL = PERMS.map(p => p.key)
 const KNOWN = new Set(ALL)
 
 const PRESETS = {
-  viewer: ['video.view'],
-  operator: ['video.view', 'video.links', 'video.recordings', 'video.decoders', 'admin.encoders'],
+  viewer: ['video.view', 'hub.view'],
+  operator: ['video.view', 'video.links', 'video.recordings', 'video.decoders', 'remote.use', 'hub.view', 'hub.operate', 'admin.encoders'],
   comms: ['video.view', 'comms.admin'],
   admin: ALL,
 }
@@ -38,12 +41,14 @@ function clean(list) {
   if (!Array.isArray(list)) throw new Error('permissions must be a list')
   const out = [...new Set(list.map(String))].filter(k => KNOWN.has(k))
   if (out.some(k => k.startsWith('video.'))) out.push('video.view')   // links, recordings and decoders all start from seeing the streams
+  if (out.some(k => k.startsWith('hub.'))) out.push('hub.view')       // operating or running ArenaHub includes signing in to it
   return ALL.filter(k => out.includes(k))   // a stable order
 }
 
 function permsOf(u) {
   if (!u) return []
-  if (Array.isArray(u.perms)) return u.perms.filter(k => KNOWN.has(k))
+  // An account that had every permission keeps every permission, including ones added since.
+  if (Array.isArray(u.perms) && u.role !== 'admin') return u.perms.filter(k => KNOWN.has(k))
   return (u.role || 'admin') === 'admin' ? ALL.slice() : LEGACY_USER.slice()
 }
 
@@ -54,4 +59,7 @@ function presetOf(list) {
   return 'custom'
 }
 
-module.exports = { PERMS, ALL, PRESETS, PRESET_LABELS, SHARED, LEGACY_USER, clean, permsOf, presetOf }
+// The ArenaHub role an account gets, or '' for none.
+const hubRole = list => (list.includes('hub.admin') ? 'admin' : list.includes('hub.operate') ? 'operator' : list.includes('hub.view') ? 'viewer' : '')
+
+module.exports = { hubRole, PERMS, ALL, PRESETS, PRESET_LABELS, SHARED, LEGACY_USER, clean, permsOf, presetOf }
