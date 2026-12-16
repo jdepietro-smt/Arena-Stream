@@ -219,7 +219,11 @@ if ! nginx -t 2>/tmp/arena-nginx-test.log; then
   echo "nginx rejected the change; it was rolled back and the dashboard is untouched"
   exit 1
 fi
-systemctl reload nginx
+# nginx is usually a systemd service, but on some servers it was started by hand: reload whichever is running.
+if systemctl is-active --quiet nginx; then systemctl reload nginx
+elif pgrep -x nginx >/dev/null; then nginx -s reload
+else systemctl start nginx || echo "nginx is not running; start it with: systemctl start nginx"
+fi
 
 # Optional first account: bash portal/deploy/install.sh <username>. Created once, with a generated
 # password printed below (change it afterwards in the Admin page if you like).
