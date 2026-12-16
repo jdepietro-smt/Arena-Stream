@@ -191,6 +191,15 @@ test('session tokens: rejoin without the password; revoked by password change, d
   }
 })
 
+test('a channel can have a separate name for the comms app', () => {
+  const d = freshDir()
+  const c = d.addChannel({ name: 'Camera 3 Iso Talkback', label: ' CAM 3 ' })
+  assert.equal(c.label, 'CAM 3')
+  assert.equal(d.updateChannel(c.id, { color: '#123456' }).label, 'CAM 3', 'other edits keep it')
+  assert.equal(d.updateChannel(c.id, { label: '' }).label, undefined, 'empty clears it')
+  assert.equal(d.addChannel({ name: 'Same', label: 'Same' }).label, undefined, 'same as the name is stored as nothing')
+})
+
 test('a channel can carry a gain trim in dB, kept to half-dB steps and a sane range', () => {
   const d = freshDir()
   assert.equal(d.channel('prod').gainDb, undefined)

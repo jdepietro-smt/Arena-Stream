@@ -266,7 +266,7 @@ function serverPlayerBox(c) {
 
 function channelDialog(c) {
   const isNew = !c; c = c || { name: '', color: '#6366f1', ifb: false, music: false, withMusic: false }
-  const f = { name: h('input', { value: c.name }), color: h('input', { type: 'color', value: c.color, style: 'height:34px;padding:2px' }),
+  const f = { name: h('input', { value: c.name }), label: h('input', { value: c.label || '', placeholder: 'Same as the name', maxlength: 24 }), color: h('input', { type: 'color', value: c.color, style: 'height:34px;padding:2px' }),
     ifb: h('input', { type: 'checkbox', checked: !!c.ifb }), announce: h('input', { type: 'checkbox', checked: !!c.announce }), duck: h('input', { type: 'number', min: 0, max: 1, step: 0.01, value: c.duck ?? 0.15 }),
     music: h('input', { type: 'checkbox', checked: !!c.music }), withMusic: h('input', { type: 'checkbox', checked: !!c.withMusic }),
     source: h('input', { value: c.source || c.link || '', placeholder: 'https://example.com/live.mp3  or  https://www.youtube.com/watch?v=…  (optional)', spellcheck: 'false' }),
@@ -300,12 +300,13 @@ function channelDialog(c) {
   f.music.onchange = sync; f.withMusic.onchange = sync; f.ifb.onchange = sync; f.announce.onchange = sync; f.duckMusic.onchange = sync; sync()
   modal(isNew ? 'Add channel' : 'Edit ' + c.name, h('div', { style: 'display:flex;flex-direction:column;gap:14px' },
     h('div', { class: 'row2' }, h('label', {}, 'Name', f.name), h('label', {}, 'Colour', f.color)),
+    h('label', {}, 'Name in the comms app (what people see on the key; leave empty to show the name)', f.label),
     withMusicRow,
     h('label', { class: 'check' }, f.music, '♪ Music-only channel: no talking, just music a player (e.g. the A1) sends; Music (or Talk) = may send it, Listen = hears it'),
     sourceRow, ifbRow, announceRow, duckMusicRow, duckLabel, !isNew && (c.music || c.withMusic) && serverPlayerBox(c)),
   async () => {
     const music = f.music.checked, withMusic = !music && f.withMusic.checked, anyMusic = music || withMusic
-    const body = { name: f.name.value, color: f.color.value, music, withMusic, source: anyMusic ? f.source.value.trim() : '', ifb: !anyMusic && f.ifb.checked, announce: !anyMusic && f.announce.checked,
+    const body = { name: f.name.value, label: f.label.value, color: f.color.value, music, withMusic, source: anyMusic ? f.source.value.trim() : '', ifb: !anyMusic && f.ifb.checked, announce: !anyMusic && f.announce.checked,
       noDuck: anyMusic && !f.duckMusic.checked, duck: (anyMusic ? f.duckMusic.checked : (f.ifb.checked || f.announce.checked)) ? Number(f.duck.value) : undefined }
     if (isNew) await api('POST', 'channels', body); else await api('PUT', 'channels/' + c.id, body)
   }, isNew ? '' : confirmDelete('channel ' + c.name, () => api('DELETE', 'channels/' + c.id)))
@@ -324,9 +325,9 @@ function channelsView() {
   const move = (i, d) => { const a = [...ids]; [a[i], a[i + d]] = [a[i + d], a[i]]; act(() => api('POST', 'channels/reorder', { ids: a })) }
   return [h('div', { class: 'bar' }, h('div', {}, h('h2', {}, 'Channels'), h('div', { class: 'sub' }, 'Order here is the order on everyone’s intercom (keys 1–9 follow it).')),
       h('button', { class: 'btn primary', onclick: () => channelDialog() }, 'Add channel')),
-    h('table', {}, h('tr', {}, ['', 'Channel', 'ID', 'Type', ''].map(x => h('th', {}, x))),
+    h('table', {}, h('tr', {}, ['', 'Channel', 'In the app', 'ID', 'Type', ''].map(x => h('th', {}, x))),
       S.state.channels.map((c, i) => h('tr', { class: 'row', onclick: () => channelDialog(c) },
-        h('td', {}, i + 1), h('td', {}, h('span', { class: 'swatch', style: 'background:' + c.color }), c.name), h('td', { class: 'mono' }, c.id),
+        h('td', {}, i + 1), h('td', {}, h('span', { class: 'swatch', style: 'background:' + c.color }), c.name), h('td', {}, c.label || h('span', { class: 'muted' }, c.name)), h('td', { class: 'mono' }, c.id),
         h('td', {}, c.music || c.withMusic ? [h('span', { class: 'chip' }, (c.music ? '♪ music' : '♪ + music') + (c.source ? ' · stream' : c.link ? ' · link' : '')), ' ', musicSenders(c)] : c.ifb ? h('span', { class: 'chip warn' }, 'IFB ' + (c.duck ?? 0.15)) : c.announce ? h('span', { class: 'chip warn' }, 'stage announce') : h('span', { class: 'muted' }, 'party line')),
         h('td', { onclick: e => e.stopPropagation() },
           h('button', { class: 'btn sm', disabled: i === 0, onclick: () => move(i, -1) }, '↑'), ' ',

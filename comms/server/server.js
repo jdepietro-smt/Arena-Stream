@@ -94,8 +94,9 @@ export function createServer(
   const visibleChannels = perms => dir.channels
     .filter(c => perms[c.id] && (sfu || !c.music))
     // The stream URL stays on the server (it may carry credentials); clients only learn that one exists.
-    .map(({ source, ...c }) => ({
-      ...c, ...(source ? { stream: true } : {}), canTalk: perms[c.id].talk, canListen: perms[c.id].listen,
+    // The apps show the channel's app name (its label) where the admin set one; the admin's name rides along as adminName.
+    .map(({ source, label, ...c }) => ({
+      ...c, ...(label ? { name: label, adminName: c.name } : {}), ...(source ? { stream: true } : {}), canTalk: perms[c.id].talk, canListen: perms[c.id].listen,
       canMusic: !!sfu && mayStartMusic(perms, c.id),
     }))
   // Stage-announce channels cannot be switched off by the people allowed to hear them.

@@ -37,7 +37,7 @@ export async function verifyPassword(pw, stored) {
 
 export function seedFromConfig(cfg) {
   const channels = cfg.channels.map(c => ({
-    id: c.id, name: c.name, color: c.color ?? '#6366f1',
+    id: c.id, name: c.name, ...(c.label ? { label: c.label } : {}), color: c.color ?? '#6366f1',
     ...(c.music ? { music: true } : {}), ...(c.withMusic && !c.music && !c.ifb ? { withMusic: true } : {}),
     ...((c.music || c.withMusic) && c.source ? { source: c.source } : {}),
     ...(c.ifb && !c.music ? { ifb: true } : {}), ...(c.duck != null ? { duck: c.duck } : {}),
@@ -150,6 +150,8 @@ export class Directory {
   #cleanChannel(id, src) {
     const name = String(src.name ?? '').trim().slice(0, 24)
     if (!name) throw new DirectoryError('Channel name is required')
+    // What the comms apps show on the channel's key. Empty = they show the name.
+    const label = String(src.label ?? '').trim().slice(0, 24)
     const color = src.color ?? '#6366f1'
     if (!COLOR.test(color)) throw new DirectoryError('Color must look like #rrggbb')
     // Per-channel trim in dB, applied by the listening apps (the gateway included). 0 means none.
@@ -186,7 +188,7 @@ export class Directory {
     // A music channel ducks under IFB talkers by default (its own depth if set); noDuck turns that off.
     const noDuck = hasMusic && !!src.noDuck
     return {
-      id, name, color, ...(music ? { music: true } : {}), ...(withMusic ? { withMusic: true } : {}), ...(source ? { source } : {}), ...(link ? { link } : {}),
+      id, name, ...(label && label !== name ? { label } : {}), color, ...(music ? { music: true } : {}), ...(withMusic ? { withMusic: true } : {}), ...(source ? { source } : {}), ...(link ? { link } : {}),
       ...(noDuck ? { noDuck: true } : {}), ...(gainDb ? { gainDb } : {}), ...(talkGainDb ? { talkGainDb } : {}),
       ...(ifb ? { ifb: true } : {}), ...(announce ? { announce: true } : {}), ...(((ifb || announce) || (hasMusic && !noDuck)) && duck != null ? { duck: Number(duck) } : {}),
     }
@@ -206,7 +208,7 @@ export class Directory {
     const i = this.channels.findIndex(c => c.id === id)
     if (i < 0) throw new DirectoryError('No such channel', 404)
     const src = { ...this.channels[i] }
-    for (const k of ['name', 'color', 'ifb', 'duck', 'music', 'withMusic', 'noDuck', 'gainDb', 'talkGainDb', 'announce']) if (body[k] !== undefined) src[k] = body[k]
+    for (const k of ['name', 'label', 'color', 'ifb', 'duck', 'music', 'withMusic', 'noDuck', 'gainDb', 'talkGainDb', 'announce']) if (body[k] !== undefined) src[k] = body[k]
     // The stream/link field replaces whatever was stored (either kind); it is re-sorted by #cleanChannel.
     if (body.source !== undefined) { delete src.link; src.source = body.source } else if (src.link) { src.source = src.link; delete src.link }
     this.channels[i] = this.#cleanChannel(id, src)

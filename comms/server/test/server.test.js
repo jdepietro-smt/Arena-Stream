@@ -24,6 +24,21 @@ async function client(port, headers = {}) {
   return { ws, next, inbox, send: m => ws.send(JSON.stringify(m)) }
 }
 
+test('the apps see a channel by its app name, with the admin name alongside', async () => {
+  const srv = createServer({ ...cfg, channels: cfg.channels.map(c => c.id === 'talent' ? { ...c, label: 'TAL' } : c) })
+  const port = await srv.listen(0)
+  try {
+    const a = await client(port)
+    a.send({ type: 'join', name: 'Alice', role: 'Director', pin: 'sekret' })
+    const w = await a.next(m => m.type === 'welcome')
+    const t = w.channels.find(c => c.id === 'talent')
+    assert.equal(t.name, 'TAL')
+    assert.ok(t.adminName && t.adminName !== 'TAL')
+    assert.equal(t.label, undefined)
+    a.ws.close()
+  } finally { await srv.close() }
+})
+
 test('join, state, signal relay, call, leave', async () => {
   const srv = createServer(cfg)
   const port = await srv.listen(0)
