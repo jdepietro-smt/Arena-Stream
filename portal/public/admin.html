@@ -700,7 +700,7 @@ async function mediaServerCard(box) {
   const err = el('div', { class: 'err' })
   if (ms.mode === 'local') {
     const url = el('input', { type: 'text', placeholder: 'https://5.78.236.254', style: 'min-width:240px' })
-    const code = el('input', { type: 'text', placeholder: 'pairing code, e.g. abcd-efgh-jkmn', autocomplete: 'off', spellcheck: 'false', style: 'min-width:220px' })
+    const code = el('input', { type: 'text', placeholder: 'pairing code, e.g. abcd-efgh-jkmn', autocomplete: 'off', spellcheck: 'false', style: 'min-width:260px' })
     const go = el('button', { class: 'b', onclick: async () => {
       err.textContent = ''; go.disabled = true
       try { await oapi('/mediaserver/pair', 'POST', { url: url.value, code: code.value }); box.replaceChildren(el('div', { class: 'hint', style: 'color:var(--ok)' }, 'Paired. The portal is restarting to use it; this page reloads in a few seconds.')); setTimeout(() => location.reload(), 5000) }
@@ -727,7 +727,7 @@ async function healthSection(box) {
     const h = await oapi('/health')
     const warn = n => n === 'arena-lowlat' || n === 'mediamtx' || n === 'arena-link-directory' || n === 'nginx'
     inner.replaceChildren(
-      h.agentError ? el('div', { class: 'err', style: 'margin-bottom:12px' }, 'The media server\'s agent is not answering (' + h.agentError + '). What is shown may be incomplete.') : null,
+      ...(h.agentError ? [el('div', { class: 'err', style: 'margin-bottom:12px' }, 'The media server\'s agent is not answering (' + h.agentError + '). What is shown may be incomplete.')] : []),
       el('h2', {}, 'Services'),
       el('table', {}, el('thead', {}, el('tr', {}, ['Service', 'State', 'Running since', ''].map(x => el('th', {}, x)))),
         el('tbody', {}, h.services.map(s => el('tr', {}, el('td', {}, s.label, el('span', { class: 'hint' }, '  ' + s.name)),

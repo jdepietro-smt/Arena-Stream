@@ -1059,7 +1059,10 @@ function createPortal(cfg) {
         if (!r.ok) return send(res, r.status === 403 || r.status === 410 ? 400 : 502, { error: got.error || 'the media server answered HTTP ' + r.status })
         // Prove the key works before keeping it.
         await createRemoteHost({ url, key: got.key, fetchImpl: cfg.fetchImpl }).system([], [])
-      } catch (e) { return send(res, 502, { error: 'could not pair with ' + url + ': ' + (e.cause?.code || e.message) }) }
+      } catch (e) {
+        const why = e.name === 'TimeoutError' ? 'no answer' : e.cause?.code || e.cause?.errors?.[0]?.code || e.message
+        return send(res, 502, { error: 'could not reach the agent at ' + url + ' (' + why + '). Is the agent installed there (bash agent/deploy/install.sh) and its address right?' })
+      }
       const seal = v => (v ? commsLib.seal(cfg.secret, v) : '')
       admin.setAgent({ url, key: seal(got.key), linkKey: seal(got.linkKey), recToken: seal(got.recToken), pairedAt: Date.now() })
       admin.audit('owner', 'mediaserver.pair', url, ip)
