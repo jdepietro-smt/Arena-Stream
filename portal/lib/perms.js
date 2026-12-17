@@ -8,7 +8,8 @@ const PERMS = [
   ['video.links',       'Video',    'Share web links',                      'Create and end links that let people outside watch a stream'],
   ['video.recordings',  'Video',    'Recordings',                           'Play recordings, cut, download and delete clips'],
   ['video.decoders',    'Video',    'Route decoders',                       'See decoders and choose what each one plays'],
-  ['comms.admin',       'Comms',    'Run Comms',                            'Channels, groups, Comms users, all-call and the backup server'],
+  ['comms.use',         'Comms',    'Use Comms',                            'Sign in to the Comms app with their portal password; their Comms login is made at the first sign-in'],
+  ['comms.admin',       'Comms',    'Run Comms',                           'Channels, groups, Comms users, all-call and the backup server'],
   ['remote.use',        'Remote',   'Remote access',                        'Sign in to the Arena Remote app, share and reach their own computers'],
   ['hub.view',          'ArenaHub', 'Use ArenaHub',                         'Sign in to ArenaHub and watch (its viewer role)'],
   ['hub.operate',       'ArenaHub', 'Operate ArenaHub',                     'Recordings, routes and streams in ArenaHub (its operator role)'],
@@ -25,9 +26,9 @@ const ALL = PERMS.map(p => p.key)
 const KNOWN = new Set(ALL)
 
 const PRESETS = {
-  viewer: ['video.view', 'hub.view'],
-  operator: ['video.view', 'video.links', 'video.recordings', 'video.decoders', 'remote.use', 'hub.view', 'hub.operate', 'admin.encoders'],
-  comms: ['video.view', 'comms.admin'],
+  viewer: ['video.view', 'comms.use', 'hub.view'],
+  operator: ['video.view', 'video.links', 'video.recordings', 'video.decoders', 'comms.use', 'remote.use', 'hub.view', 'hub.operate', 'admin.encoders'],
+  comms: ['video.view', 'comms.use', 'comms.admin'],
   admin: ALL,
 }
 const PRESET_LABELS = { viewer: 'Viewer', operator: 'Operator', comms: 'Comms operator', admin: 'Admin (everything)' }
@@ -42,13 +43,15 @@ function clean(list) {
   const out = [...new Set(list.map(String))].filter(k => KNOWN.has(k))
   if (out.some(k => k.startsWith('video.'))) out.push('video.view')   // links, recordings and decoders all start from seeing the streams
   if (out.some(k => k.startsWith('hub.'))) out.push('hub.view')       // operating or running ArenaHub includes signing in to it
+  if (out.includes('comms.admin')) out.push('comms.use')              // running Comms includes signing in to it
   return ALL.filter(k => out.includes(k))   // a stable order
 }
 
 function permsOf(u) {
   if (!u) return []
   // An account that had every permission keeps every permission, including ones added since.
-  if (Array.isArray(u.perms) && u.role !== 'admin') return u.perms.filter(k => KNOWN.has(k))
+  // Lists saved before 'comms.use' existed: running Comms includes using it.
+  if (Array.isArray(u.perms) && u.role !== 'admin') return clean(u.perms)
   return (u.role || 'admin') === 'admin' ? ALL.slice() : LEGACY_USER.slice()
 }
 

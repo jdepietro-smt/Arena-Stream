@@ -52,6 +52,45 @@ test('portal: a linked person signs in to Comms with their Portal password; Comm
   }
 })
 
+test('portal: a Portal account allowed to use Comms gets its Comms login at the first sign-in', async () => {
+  process.env.COMMS_ADMIN_PASSWORD = 'adminpass1'
+  const accounts = {
+    fay: { pw: 'portal-pass-1', body: { username: 'fay', name: 'Fay Ortiz', perms: ['video.view', 'comms.use'] } },
+    gus: { pw: 'portal-pass-2', body: { username: 'gus', name: 'Gus', perms: ['video.view'] } },
+    hal: { pw: 'portal-pass-3', body: { username: 'hal', name: 'Hal', perms: ['comms.use', 'comms.admin'] } },
+  }
+  const portal = { async check(u, p) { const a = accounts[String(u).toLowerCase()]; return a && a.pw === p ? a.body : null } }
+  const srv = createServer(baseCfg(), { portal })
+  const port = await srv.listen(0)
+  const base = `http://127.0.0.1:${port}`
+  const api = async (method, p, body, token) => {
+    const r = await fetch(base + p, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined })
+    return { status: r.status, body: await r.json() }
+  }
+  try {
+    const { body: { token } } = await api('POST', '/admin/api/login', { username: 'admin', password: 'adminpass1' })
+    const users = async () => (await api('GET', '/admin/api/state', null, token)).body.users
+    assert.equal(await join(port, 'fay', 'wrong-pass-1'), 'bad-login')
+    assert.ok(!(await users()).some(u => u.username === 'fay'), 'a wrong password makes nothing')
+    assert.equal(await join(port, 'Fay', 'portal-pass-1'), 'ok')
+    const fay = (await users()).find(u => u.username === 'fay')
+    assert.deepEqual([fay.name, fay.groups, fay.admin], ['Fay Ortiz', [], false])
+    assert.equal(await join(port, 'fay', 'portal-pass-1'), 'ok', 'the second sign-in uses the same login')
+    assert.equal((await users()).filter(u => u.username === 'fay').length, 1)
+    // No Comms permission: no login made.
+    assert.equal(await join(port, 'gus', 'portal-pass-2'), 'bad-login')
+    assert.ok(!(await users()).some(u => u.username === 'gus'))
+    // Running Comms in the Portal makes them a Comms admin.
+    assert.equal((await api('POST', '/admin/api/login', { username: 'hal', password: 'portal-pass-3' })).status, 200)
+    assert.equal((await users()).find(u => u.username === 'hal').admin, true)
+    // A disabled login stays out even with the Portal password.
+    await api('PUT', `/admin/api/users/${fay.id}`, { disabled: true }, token)
+    assert.equal(await join(port, 'fay', 'portal-pass-1'), 'bad-login')
+  } finally {
+    await srv.close()
+  }
+})
+
 test('portal client: accepted, refused, throttled and misconfigured answers', async () => {
   const answers = { ok: [200, { username: 'dana' }], no: [401, { error: 'wrong username or password' }], many: [429, {}], key: [401, { error: 'unknown app key' }] }
   let next = 'ok', sent = null

@@ -40,15 +40,24 @@ export function createAuth(dir, { secret: initialSecret = randomBytes(32), porta
   async function authenticate(username, password, key, ip = '') {
     const f = fails.get(key)
     if (f && f.until > Date.now()) throw new AuthError('throttled', 'Too many attempts — wait a minute and try again', 429)
-    const user = dir.userByName(username)
+    let user = dir.userByName(username)
     // Always run a hash so response time doesn't reveal whether the username exists.
     let ok = await verifyPassword(password ?? '', user?.passwordHash ?? DUMMY_HASH)
     // Not the Comms password: ask the Portal (for any name, so the timing still says nothing about who exists here).
     if (!ok && portal && username && password) {
-      try { ok = !!(await portal.check(String(username), String(password), ip)) && !!user } catch (e) {
+      let p = null
+      try { p = await portal.check(String(username), String(password), ip) } catch (e) {
         if (e.tooMany) throw new AuthError('throttled', 'Too many attempts — wait a minute and try again', 429)
         // Portal unreachable: Comms passwords still work.
       }
+      // A Portal account allowed to use Comms gets its Comms login at the first sign-in: no groups yet (an admin
+      // gives those), a password nobody knows (they sign in with the Portal's), Comms admin if they run Comms.
+      if (p && !user && Array.isArray(p.perms) && p.perms.includes('comms.use')) {
+        try {
+          user = dir.addUser({ username: String(p.username || username), name: String(p.name || p.username || username), password: randomBytes(24).toString('base64url'), groups: [], admin: p.perms.includes('comms.admin') })
+        } catch { user = dir.userByName(username) }
+      }
+      ok = !!p && !!user
     }
     if (!user || !ok || user.disabled) {
       const n = (f && f.until <= Date.now() && f.n < MAX_FAILS ? f.n : 0) + 1
