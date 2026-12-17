@@ -1052,11 +1052,13 @@ async function commsSection(box) {
       const name = el('input', { type: 'text', value: g.name, style: 'width:100%' })
       const members = st.users.filter(u => (u.groups || []).includes(g.id)).length
       const self = pill(g.selfJoin, 'People can join this group themselves', v => { g.selfJoin = v })
+      const fresh = pill(g.newcomers, 'New people start here', v => { g.newcomers = v })
       const perm = (ch, k, label) => pill(grants[ch] && grants[ch][k], label, v => { (grants[ch] = grants[ch] || {})[k] = v })
-      const save = async () => { busy = true; try { await oapi('/comms/groups/' + encodeURIComponent(g.id), 'PUT', { name: name.value, selfJoin: !!g.selfJoin, grants }); flash(err, 'Saved ' + name.value + '.', true) } catch (e) { flash(err, e.message) } busy = false; load() }
+      const save = async () => { busy = true; try { await oapi('/comms/groups/' + encodeURIComponent(g.id), 'PUT', { name: name.value, selfJoin: !!g.selfJoin, newcomers: !!g.newcomers, grants }); flash(err, 'Saved ' + name.value + '.', true) } catch (e) { flash(err, e.message) } busy = false; load() }
       return el('div', { class: 'panel gc' },
         el('div', { class: 'ch' }, el('div', { class: 'grow' }, name), el('span', { class: 'chip' }, plural(members, 'member'))),
-        el('div', {}, self),
+        el('div', { class: 'pills' }, self, fresh),
+        el('div', { class: 'hint' }, 'New people start here: Portal accounts signing in to Comms for the first time join this group.'),
         el('div', {}, st.channels.map(c => el('div', { class: 'li', style: 'padding:7px 0' }, el('span', { class: 'chn' }, musicCh.has(c.id) ? '♪' : '#'), el('div', { class: 'grow nm', style: 'font-weight:500' }, c.name),
           el('div', { class: 'pills' }, perm(c.id, 'talk', 'Talk'), perm(c.id, 'listen', 'Listen'), musicCh.has(c.id) ? perm(c.id, 'music', 'Music') : null)))),
         el('div', { class: 'row' }, el('button', { class: 'b pri', onclick: save }, 'Save group'), el('div', { class: 'sp' }),

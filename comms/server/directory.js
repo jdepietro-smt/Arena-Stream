@@ -249,7 +249,7 @@ export class Directory {
     if (this.groups.some(g => g.name.toLowerCase() === name.toLowerCase())) throw new DirectoryError('A group with that name exists', 409)
     let id = slug(name) || `g-${randomBytes(3).toString('hex')}`
     while (this.group(id)) id = `${slug(name).slice(0, 18)}-${randomBytes(2).toString('hex')}`
-    const g = { id, name, selfJoin: !!body.selfJoin, grants: this.#cleanGrants(body.grants) }
+    const g = { id, name, selfJoin: !!body.selfJoin, ...(body.newcomers ? { newcomers: true } : {}), grants: this.#cleanGrants(body.grants) }
     this.groups.push(g)
     this.#changed()
     return g
@@ -265,6 +265,8 @@ export class Directory {
       g.name = name
     }
     if (body.selfJoin !== undefined) g.selfJoin = !!body.selfJoin
+    // newcomers: logins made at a first Portal sign-in start in this group.
+    if (body.newcomers !== undefined) { if (body.newcomers) g.newcomers = true; else delete g.newcomers }
     if (body.grants !== undefined) g.grants = this.#cleanGrants(body.grants)
     this.#changed()
     return g

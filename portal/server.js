@@ -1067,7 +1067,7 @@ function createPortal(cfg) {
     })
     if (sub === 'comms/groups' && m === 'POST') return commsOf(res)(async () => {
       const b = await readJson(req) || {}
-      const g = await comms.call('POST', 'groups', { name: b.name, selfJoin: b.selfJoin, grants: b.grants })
+      const g = await comms.call('POST', 'groups', { name: b.name, selfJoin: b.selfJoin, newcomers: b.newcomers, grants: b.grants })
       admin.audit('owner', 'comms.group.create', g.name, ip)
       return send(res, 200, g)
     })
@@ -1075,7 +1075,7 @@ function createPortal(cfg) {
       const id = encodeURIComponent(decodeURIComponent(cm[1]))
       if (m === 'DELETE') { await comms.call('DELETE', 'groups/' + id); admin.audit('owner', 'comms.group.delete', decodeURIComponent(cm[1]), ip); return send(res, 200, { ok: true }) }
       const b = await readJson(req) || {}
-      const g = await comms.call('PUT', 'groups/' + id, { ...(b.name !== undefined ? { name: b.name } : {}), ...(b.selfJoin !== undefined ? { selfJoin: b.selfJoin } : {}), ...(b.grants !== undefined ? { grants: b.grants } : {}) })
+      const g = await comms.call('PUT', 'groups/' + id, { ...(b.name !== undefined ? { name: b.name } : {}), ...(b.selfJoin !== undefined ? { selfJoin: b.selfJoin } : {}), ...(b.newcomers !== undefined ? { newcomers: b.newcomers } : {}), ...(b.grants !== undefined ? { grants: b.grants } : {}) })
       admin.audit('owner', 'comms.group.update', g.name, ip)
       return send(res, 200, g)
     })

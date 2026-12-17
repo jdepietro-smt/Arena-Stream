@@ -70,11 +70,16 @@ test('portal: a Portal account allowed to use Comms gets its Comms login at the 
   try {
     const { body: { token } } = await api('POST', '/admin/api/login', { username: 'admin', password: 'adminpass1' })
     const users = async () => (await api('GET', '/admin/api/state', null, token)).body.users
+    const crew = (await api('POST', '/admin/api/groups', { name: 'Crew', newcomers: true }, token)).body
+    await api('POST', '/admin/api/groups', { name: 'Producers' }, token)
+    assert.equal(crew.newcomers, true)
     assert.equal(await join(port, 'fay', 'wrong-pass-1'), 'bad-login')
     assert.ok(!(await users()).some(u => u.username === 'fay'), 'a wrong password makes nothing')
     assert.equal(await join(port, 'Fay', 'portal-pass-1'), 'ok')
     const fay = (await users()).find(u => u.username === 'fay')
-    assert.deepEqual([fay.name, fay.groups, fay.admin], ['Fay Ortiz', [], false])
+    assert.deepEqual([fay.name, fay.groups, fay.admin], ['Fay Ortiz', [crew.id], false], 'starts in the groups marked for new people only')
+    // Unmarking the group stops it for the next person.
+    assert.equal((await api('PUT', `/admin/api/groups/${crew.id}`, { newcomers: false }, token)).body.newcomers, undefined)
     assert.equal(await join(port, 'fay', 'portal-pass-1'), 'ok', 'the second sign-in uses the same login')
     assert.equal((await users()).filter(u => u.username === 'fay').length, 1)
     // No Comms permission: no login made.
@@ -82,7 +87,7 @@ test('portal: a Portal account allowed to use Comms gets its Comms login at the 
     assert.ok(!(await users()).some(u => u.username === 'gus'))
     // Running Comms in the Portal makes them a Comms admin.
     assert.equal((await api('POST', '/admin/api/login', { username: 'hal', password: 'portal-pass-3' })).status, 200)
-    assert.equal((await users()).find(u => u.username === 'hal').admin, true)
+    assert.deepEqual([(await users()).find(u => u.username === 'hal').admin, (await users()).find(u => u.username === 'hal').groups], [true, []])
     // A disabled login stays out even with the Portal password.
     await api('PUT', `/admin/api/users/${fay.id}`, { disabled: true }, token)
     assert.equal(await join(port, 'fay', 'portal-pass-1'), 'bad-login')

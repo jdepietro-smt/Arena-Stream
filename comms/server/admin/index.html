@@ -196,7 +196,7 @@ function usersView() {
 // ── groups ───────────────────────────────────────────────────────────────────
 function groupDialog(g) {
   const st = S.state, isNew = !g; g = g || { name: '', selfJoin: false, grants: {} }
-  const name = h('input', { value: g.name }), self = h('input', { type: 'checkbox', checked: !!g.selfJoin })
+  const name = h('input', { value: g.name }), self = h('input', { type: 'checkbox', checked: !!g.selfJoin }), fresh = h('input', { type: 'checkbox', checked: !!g.newcomers })
   const cell = (ch, key) => h('input', { type: 'checkbox', 'data-ch': ch, 'data-key': key, checked: !!g.grants[ch]?.[key] })
   const anyMusic = st.channels.some(c => c.music || c.withMusic)
   const m = h('table', { class: 'matrix' }, h('tr', {}, h('th', {}, 'Channel'), h('th', {}, 'Talk'), h('th', {}, 'Listen'), anyMusic && h('th', {}, '♪ Music')),
@@ -205,11 +205,12 @@ function groupDialog(g) {
     anyMusic && h('caption', { class: 'muted' }, '♪ Music = may start the music on that channel (no Talk needed). Listen = hears it. On a music-only channel, Talk also lets someone start it.'))
   modal(isNew ? 'Add group' : 'Edit ' + g.name, h('div', { style: 'display:flex;flex-direction:column;gap:14px' },
     h('label', {}, 'Group name', name), h('fieldset', {}, h('legend', {}, 'Channel access'), m),
-    h('label', { class: 'check' }, self, 'Self-join: offer this as a role in open (no-account) mode')),
+    h('label', { class: 'check' }, self, 'Self-join: offer this as a role in open (no-account) mode'),
+    h('label', { class: 'check' }, fresh, 'New people start here: Portal accounts signing in to Comms for the first time join this group')),
   async () => {
     const grants = {}
     m.querySelectorAll('input').forEach(i => { (grants[i.dataset.ch] ??= {})[i.dataset.key] = i.checked })
-    const body = { name: name.value, selfJoin: self.checked, grants }
+    const body = { name: name.value, selfJoin: self.checked, newcomers: fresh.checked, grants }
     if (isNew) await api('POST', 'groups', body); else await api('PUT', 'groups/' + g.id, body)
   }, isNew ? '' : confirmDelete('group ' + g.name, () => api('DELETE', 'groups/' + g.id)))
 }
@@ -220,7 +221,7 @@ function groupsView() {
       h('button', { class: 'btn primary', onclick: () => groupDialog() }, 'Add group')),
     h('table', {}, h('tr', {}, ['Group', 'Channels', 'Members', ''].map(x => h('th', {}, x))),
       st.groups.map(g => h('tr', { class: 'row', onclick: () => groupDialog(g) },
-        h('td', {}, g.name, g.selfJoin && h('span', { class: 'chip' }, 'self-join')),
+        h('td', {}, g.name, g.selfJoin && h('span', { class: 'chip' }, 'self-join'), g.newcomers && h('span', { class: 'chip' }, 'new people')),
         h('td', {}, Object.entries(g.grants).map(([c, v]) => h('span', { class: 'chip' }, chanName(c) + ' ' + (v.talk && v.listen ? '⇄' : v.talk ? 'talk' : 'listen')))),
         h('td', {}, st.users.filter(u => u.groups.includes(g.id)).length),
         h('td', { onclick: e => e.stopPropagation() }, h('button', { class: 'btn sm danger', onclick: () => confirm('Delete group ' + g.name + '?') && act(() => api('DELETE', 'groups/' + g.id), 'Deleted') }, 'Delete')))))]

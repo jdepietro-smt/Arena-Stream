@@ -50,11 +50,12 @@ export function createAuth(dir, { secret: initialSecret = randomBytes(32), porta
         if (e.tooMany) throw new AuthError('throttled', 'Too many attempts — wait a minute and try again', 429)
         // Portal unreachable: Comms passwords still work.
       }
-      // A Portal account allowed to use Comms gets its Comms login at the first sign-in: no groups yet (an admin
-      // gives those), a password nobody knows (they sign in with the Portal's), Comms admin if they run Comms.
+      // A Portal account allowed to use Comms gets its Comms login at the first sign-in: the groups marked for
+      // newcomers (an admin gives the rest), a password nobody knows (they sign in with the Portal's), Comms admin
+      // if they run Comms.
       if (p && !user && Array.isArray(p.perms) && p.perms.includes('comms.use')) {
         try {
-          user = dir.addUser({ username: String(p.username || username), name: String(p.name || p.username || username), password: randomBytes(24).toString('base64url'), groups: [], admin: p.perms.includes('comms.admin') })
+          user = dir.addUser({ username: String(p.username || username), name: String(p.name || p.username || username), password: randomBytes(24).toString('base64url'), groups: dir.groups.filter(g => g.newcomers).map(g => g.id), admin: p.perms.includes('comms.admin') })
         } catch { user = dir.userByName(username) }
       }
       ok = !!p && !!user
