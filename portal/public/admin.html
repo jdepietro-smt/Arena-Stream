@@ -1088,7 +1088,8 @@ async function commsSection(box) {
         pill(u.disabled, 'Disabled', v => put({ disabled: v }, (v ? 'Disabled ' : 'Enabled ') + u.username + '.'), 'warn'))
     }
     // Any channel to talk or listen on, from a group or set on the person.
-    const hasChannels = u => (u.groups || []).some(id => { const g = st.groups.find(x => x.id === id); return g && Object.values(g.grants || {}).some(v => v.talk || v.listen) })
+    // The built-in admin login (the portal's own connection to Comms) is not a person on the intercom.
+    const hasChannels = u => u.username === 'admin' || (u.groups || []).some(id => { const g = st.groups.find(x => x.id === id); return g && Object.values(g.grants || {}).some(v => v.talk || v.listen) })
       || Object.values(u.overrides || {}).some(v => v.talk || v.listen)
     const peopleView = () => {
       const waiting = st.users.filter(u => !u.disabled && !hasChannels(u))
@@ -1488,6 +1489,8 @@ async function refresh() {
     const [s, l, d] = await Promise.all([api('/streams'), api('/links'), tab === 'decoders' ? api('/decoders').catch(() => ({ decoders: [] })) : Promise.resolve({ decoders })])
     streams = s.streams; links = l.links; decoders = d.decoders
   } catch (e) { if (e.message === 'signed out') return }
+  // Another section was opened while this was loading: it has drawn itself, so leave it be.
+  if (!isVideo(tab) || tab === 'wall' || tab === 'recordings') return
   if (document.querySelector('.modal') && tab !== 'streams') return
   if (document.activeElement && document.activeElement.tagName === 'SELECT') return   // do not close an open dropdown
   $app.replaceChildren(...shell(tab === 'streams' ? streamsView() : tab === 'links' ? linksView() : decodersView()))
