@@ -405,6 +405,18 @@ function Intercom({ engine, name, prefs, patch, devices, onAudio, onAdmin, onLea
           </div>
         )}
         {engine.canAllCall && <AllCall engine={engine} />}
+        {engine.status === 'connected' && engine.channels.length === 0 && (
+          <div className="lcd panel-empty" role="status">
+            <div className="pe-head"><span>NO CHANNELS YET</span></div>
+            <div className="pe-hint">You are signed in, but no channels are set up for you. A Comms admin gives you your channels; they appear here by themselves, with no need to sign in again. People can still call you on DIRECT.</div>
+          </div>
+        )}
+        {engine.channels.length > 0 && shown.length === 0 && !editing && (
+          <div className="lcd panel-empty" role="status">
+            <div className="pe-head"><span>ALL CHANNELS HIDDEN</span><button className="cap hw" onClick={() => setEditing(true)}>MY PANEL</button></div>
+            <div className="pe-hint">Every channel is off your panel. Open MY PANEL and tick the ones you want back.</div>
+          </div>
+        )}
         <div className="keys">
           {engine.program && <ProgramKey engine={engine} />}
           {shown.map((c, i) => (c.music

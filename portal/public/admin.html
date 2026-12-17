@@ -1077,17 +1077,28 @@ async function commsSection(box) {
       const sel = new Set(u.groups || [])
       const put = async (body, msg) => { try { await oapi('/comms/users/' + encodeURIComponent(u.id), 'PUT', body); flash(err, msg, true) } catch (e) { flash(err, e.message); load() } }
       const gp = st.groups.map(g => pill(sel.has(g.id), g.name, v => { v ? sel.add(g.id) : sel.delete(g.id); put({ groups: [...sel] }, 'Saved ' + u.username + '.') }))
-      const link = st.links[u.id]
+      // Logins made at a first Portal sign-in are not linked here, but they are that Portal account all the same.
+      const link = st.links[u.id] || (portalUsers.find(p => p.username.toLowerCase() === u.username.toLowerCase()) || {}).username
       return el('div', { class: 'li prow' + (u.disabled ? ' off' : '') }, avatar(u.name || u.username, onlineIds.has(u.id)),
         el('div', { class: 'grow' }, el('div', { class: 'nm' }, u.name && u.name !== u.username ? u.name : u.username,
-          onlineIds.has(u.id) ? el('span', { class: 'chip ok', style: 'margin-left:8px' }, 'online') : null, u.admin ? el('span', { class: 'chip', style: 'margin-left:6px' }, 'Comms admin') : null),
+          onlineIds.has(u.id) ? el('span', { class: 'chip ok', style: 'margin-left:8px' }, 'online') : null, u.admin ? el('span', { class: 'chip', style: 'margin-left:6px' }, 'Comms admin') : null,
+          !u.disabled && !hasChannels(u) ? el('span', { class: 'chip warn', style: 'margin-left:6px', title: 'They can sign in but hear nothing: add them to a group that has channels' }, 'no channels') : null),
           el('div', { class: 'hint', style: 'margin:0' }, u.username + '  ·  ' + (link ? 'portal account: ' + link : 'not linked to a portal account'))),
         el('div', { class: 'pills', style: 'flex:2;justify-content:flex-end' }, st.groups.length ? gp : el('span', { class: 'hint' }, 'no groups yet')),
         pill(u.disabled, 'Disabled', v => put({ disabled: v }, (v ? 'Disabled ' : 'Enabled ') + u.username + '.'), 'warn'))
     }
-    const peopleView = () => el('div', { class: 'panel' }, el('h2', {}, plural(st.users.length, 'person').replace('persons', 'people')),
-      el('div', { class: 'hint', style: 'margin:0 0 6px' }, 'Click a group to add or remove someone. It saves straight away and applies to people who are connected right now.'),
-      st.users.length ? st.users.map(personRow) : empty('No Comms users.'))
+    // Any channel to talk or listen on, from a group or set on the person.
+    const hasChannels = u => (u.groups || []).some(id => { const g = st.groups.find(x => x.id === id); return g && Object.values(g.grants || {}).some(v => v.talk || v.listen) })
+      || Object.values(u.overrides || {}).some(v => v.talk || v.listen)
+    const peopleView = () => {
+      const waiting = st.users.filter(u => !u.disabled && !hasChannels(u))
+      // People waiting for channels first, so a new arrival is easy to spot.
+      const people = [...waiting, ...st.users.filter(u => !waiting.includes(u))]
+      return el('div', { class: 'panel' }, el('h2', {}, plural(st.users.length, 'person').replace('persons', 'people')),
+        waiting.length ? el('div', { class: 'hint', style: 'margin:0 0 6px;color:var(--acc)' }, plural(waiting.length, 'person').replace('persons', 'people') + ' can sign in but ha' + (waiting.length === 1 ? 's' : 've') + ' no channels yet. Add them to a group that has channels.') : null,
+        el('div', { class: 'hint', style: 'margin:0 0 6px' }, 'Click a group to add or remove someone. It saves straight away and applies to people who are connected right now.'),
+        st.users.length ? people.map(personRow) : empty('No Comms users.'))
+    }
 
     // ── Portal accounts that have (or could have) a Comms login
     const accountsView = () => el('div', { class: 'panel' }, el('h2', {}, 'Portal accounts and Comms logins'),

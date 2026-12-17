@@ -183,6 +183,10 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 .panel-edit .pe-move { display: flex; gap: 4px; flex: 0 0 auto; }
 .panel-edit .cap.hw { padding: 6px 12px 5px; }
 .panel-edit .pe-move .cap.hw { width: 34px; padding: 6px 0 5px; justify-content: center; }
+.panel-empty { display: flex; flex-direction: column; gap: 6px; padding: 14px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .08em; }
+.panel-empty .pe-head { display: flex; justify-content: space-between; align-items: center; }
+.panel-empty .pe-hint { font-size: 12px; opacity: .8; text-transform: none; letter-spacing: .02em; line-height: 1.45; }
+.panel-empty .cap.hw { padding: 6px 12px 5px; }
 
 /* ══ Hardware key-panel skin ═══════════════════════════════════════════════════
    An anodised faceplate with recessed key wells. Each channel is a module: a black OLED display, a backlit key cap with a
